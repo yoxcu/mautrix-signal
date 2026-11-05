@@ -41,6 +41,7 @@ func (*MessageRequestResponse) isSignalEvent() {}
 func (*QueueEmpty) isSignalEvent()             {}
 func (*LoggedOut) isSignalEvent()              {}
 func (*IdentityChange) isSignalEvent()         {}
+func (*CallMessage) isSignalEvent()            {} // calls
 
 type MessageInfo struct {
 	Sender uuid.UUID
@@ -81,6 +82,26 @@ type Call struct {
 	Info      MessageInfo
 	Timestamp uint64
 	IsRinging bool
+}
+
+// CallMessage is every call message (offer, answer, ICE, busy, hangup or
+// opaque) from a sender that is not blocked, for a call layer. It comes before
+// the *Call notice event of the same message, which is unchanged.
+type CallMessage struct { // calls
+	Sender       uuid.UUID
+	SenderDevice uint
+	// Destination is the service ID the message was sent to: our ACI, or our
+	// PNI for a sender that only knows our number.
+	Destination libsignalgo.ServiceID
+	// ServerTimestamp is the envelope's server timestamp (ms).
+	ServerTimestamp uint64
+	// ReceivedTimestamp is the server's X-Signal-Timestamp header (ms) of the
+	// request that delivered the envelope, 0 if absent. The message's age on
+	// the server is ReceivedTimestamp - ServerTimestamp, independent of our
+	// clock.
+	ReceivedTimestamp uint64
+	Urgent            bool
+	Message           *signalpb.CallMessage
 }
 
 type ContactList struct {

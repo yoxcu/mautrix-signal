@@ -736,7 +736,8 @@ func (cli *Client) SendMessage(ctx context.Context, recipientID libsignalgo.Serv
 	case *signalpb.Content_SyncMessage,
 		*signalpb.Content_NullMessage,
 		*signalpb.Content_ReceiptMessage,
-		*signalpb.Content_DecryptionErrorMessage:
+		*signalpb.Content_DecryptionErrorMessage,
+		*signalpb.Content_CallMessage: // calls
 		messageTimestamp = currentMessageTimestamp()
 	case *signalpb.Content_StoryMessage:
 		// not yet supported
@@ -866,15 +867,24 @@ func isSyncMessageUrgent(content *signalpb.SyncMessage) bool {
 	}
 }
 
+// isCallMessageUrgent is Signal Desktop's rule: only a message that starts a
+// call (an offer, or an opaque message to be handled at once, such as a group
+// ring) wakes up the recipient's devices; answers, ICE and hangups do not.
+func isCallMessageUrgent(msg *signalpb.CallMessage) bool { // calls
+	return msg.GetOffer() != nil ||
+		msg.GetOpaque().GetUrgency() == signalpb.CallMessage_Opaque_HANDLE_IMMEDIATELY
+}
+
 func isUrgent(rawContent *signalpb.Content) bool {
 	switch content := rawContent.Content.(type) {
 	case *signalpb.Content_SyncMessage:
 		return isSyncMessageUrgent(content.SyncMessage)
 	case *signalpb.Content_DataMessage,
 		*signalpb.Content_EditMessage,
-		*signalpb.Content_CallMessage,
 		*signalpb.Content_StoryMessage:
 		return true
+	case *signalpb.Content_CallMessage: // calls
+		return isCallMessageUrgent(content.CallMessage)
 	default:
 		return false
 	}

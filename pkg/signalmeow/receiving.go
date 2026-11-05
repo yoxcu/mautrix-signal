@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -380,7 +381,8 @@ func (cli *Client) incomingAPIMessageHandler(ctx context.Context, req *signalpb.
 
 	result := cli.decryptEnvelope(ctx, envelope, sourceServiceID, destinationServiceID)
 
-	err = cli.handleDecryptedResult(ctx, result, envelope, destinationServiceID)
+	receivedAt := parseReceivedTimestamp(req.GetHeaders()) // calls
+	err = cli.handleDecryptedResult(ctx, result, envelope, destinationServiceID, receivedAt)
 	if err != nil {
 		log.Err(err).Msg("Error handling decrypted result")
 		return nil, err
@@ -404,12 +406,31 @@ func (cli *Client) writeCallback(preWriteTime time.Time) {
 
 var ErrHandlerFailed = errors.New("event handler returned non-success status")
 
+// parseReceivedTimestamp returns the X-Signal-Timestamp header (ms) of an
+// incoming websocket request, 0 if it is absent or not a number. Headers are
+// "name:value" strings; the name is case-insensitive.
+func parseReceivedTimestamp(headers []string) uint64 { // calls
+	for _, h := range headers {
+		name, value, ok := strings.Cut(h, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "x-signal-timestamp") {
+			continue
+		}
+		ts, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+		if err != nil {
+			return 0
+		}
+		return ts
+	}
+	return 0
+}
+
 // TODO: we should split this up into multiple functions
 func (cli *Client) handleDecryptedResult(
 	ctx context.Context,
 	result DecryptionResult,
 	envelope *signalpb.Envelope,
 	destinationServiceID libsignalgo.ServiceID,
+	receivedAt uint64, // calls: X-Signal-Timestamp, 0 if absent
 ) (retErr error) {
 	if errors.Is(result.Err, context.Canceled) {
 		return result.Err
@@ -651,6 +672,18 @@ func (cli *Client) handleDecryptedResult(
 			})
 		}
 	case *signalpb.Content_CallMessage:
+		// calls: every call message for a call layer, before the notice below
+		if !isBlocked {
+			handlerSuccess = cli.handleEvent(&events.CallMessage{
+				Sender:            theirServiceID.UUID,
+				SenderDevice:      deviceID,
+				Destination:       destinationServiceID,
+				ServerTimestamp:   envelope.GetServerTimestamp(),
+				ReceivedTimestamp: receivedAt,
+				Urgent:            envelope.GetUrgent(),
+				Message:           content.CallMessage,
+			})
+		}
 		if !isBlocked && (content.CallMessage.Offer != nil || (content.CallMessage.Hangup != nil && content.CallMessage.Hangup.GetType() != signalpb.CallMessage_Hangup_HANGUP_ACCEPTED)) {
 			handlerSuccess = cli.handleEvent(&events.Call{
 				Info: events.MessageInfo{
@@ -661,7 +694,7 @@ func (cli *Client) handleDecryptedResult(
 				// CallMessage doesn't have its own timestamp, use one from the envelope
 				Timestamp: envelope.GetClientTimestamp(),
 				IsRinging: content.CallMessage.Offer != nil,
-			})
+			}) && handlerSuccess // calls
 		}
 	case *signalpb.Content_DecryptionErrorMessage:
 		// These should've been handled earlier
