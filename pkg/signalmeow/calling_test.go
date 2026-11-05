@@ -80,9 +80,7 @@ func TestCallingRelayJSON(t *testing.T) {
 		"urlsWithIps":["turn:192.0.2.1","turns:192.0.2.1:443?transport=tcp"],
 		"hostname":"turn.example.org"},
 		{"username":"u2","password":"p2","ttl":3600,"urls":["turn:turn2.example.org"],"urlsWithIps":[]}]}`
-	var resp struct {
-		Relays []CallingRelay `json:"relays"`
-	}
+	var resp callingRelaysResponse // GetCallingRelays's own body type
 	require.NoError(t, json.Unmarshal([]byte(body), &resp))
 	require.Len(t, resp.Relays, 2)
 	assert.Equal(t, CallingRelay{

@@ -39,6 +39,11 @@ type CallingRelay struct {
 	Hostname    string   `json:"hostname"`
 }
 
+// callingRelaysResponse is the body of GET /v2/calling/relays.
+type callingRelaysResponse struct {
+	Relays []CallingRelay `json:"relays"`
+}
+
 // GetCallingRelays fetches TURN credentials for 1:1 calls. The server rate
 // limits this endpoint per account, so fetch once per call, not per attempt.
 //
@@ -50,9 +55,7 @@ func (cli *Client) GetCallingRelays(ctx context.Context) ([]CallingRelay, error)
 	if err != nil {
 		return nil, fmt.Errorf("failed to request calling relays: %w", err)
 	}
-	var body struct {
-		Relays []CallingRelay `json:"relays"`
-	}
+	var body callingRelaysResponse
 	if err = web.DecodeWSResponseBody(ctx, &body, resp); err != nil {
 		return nil, fmt.Errorf("failed to get calling relays: %w", err)
 	}
