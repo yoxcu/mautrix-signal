@@ -77,6 +77,7 @@ func init() {
 		offVariant{name: "calls used, off again", config: callsEnabled, middle: func(t *testing.T, b *testBridge) {
 			b.relays()
 			b.calls(t, "video")
+			b.contact(t, aciPeer, func(r *types.Recipient) { r.Whitelisted = ptr.Ptr(true) })
 			room := b.portalRoom(t, aciPeer)
 			b.peer.call(t, offerMsg(77))
 			b.eventually(t, "the ghost's membership", func() bool { return len(b.hs.events(room, memberType)) > 0 })
@@ -158,12 +159,14 @@ func message(e *event.Event) (m event.MessageEventContent) {
 	return
 }
 
-// portalWith makes the DM portal with p by a text from them.
+// portalWith makes the DM portal with p by a text from them, whom Signal's storage says is
+// accepted.
 func (b *testBridge) portalWith(t testing.TB, p *signalPeer) id.RoomID {
 	t.Helper()
 	p.text(t, "hello")
 	b.eventually(t, "the portal", func() bool { return b.portalRoom(t, p.aci) != "" })
 	b.tr.settle(t)
+	b.contact(t, p.aci, func(r *types.Recipient) { r.Whitelisted = ptr.Ptr(true) })
 	return b.portalRoom(t, p.aci)
 }
 
@@ -392,7 +395,22 @@ func TestIncomingLeftAlone(t *testing.T) {
 	b.calls(t, "video")
 
 	b.stranger.sessionWith(t, b)
+	// Nothing says that the user accepted them, and nothing says that they did not.
 	expect("no portal", b.stranger)
+	expect("the portal is of upstream's notice", b.stranger)
+	b.stranger.text(t, "hello")
+	expect("they wrote", b.stranger)
+	room := b.portalRoom(t, aciStranger)
+	inbound := func() error {
+		_, err := callResolver{s: b.conn, mc: b.mx}.Inbound(t.Context(), b.loginKey(), aciStranger.String())
+		return err
+	}
+	if err := inbound(); !errors.Is(err, portal.ErrNoPortal) {
+		t.Errorf("before our answer: %v", err)
+	}
+	b.owner(room, "m.room.message", obj{"msgtype": "m.text", "body": "who is this?"})
+	b.eventually(t, "our answer", func() bool { return b.stranger.hasText("who is this?") })
+	b.eventually(t, "that they can ring", func() bool { return inbound() == nil })
 
 	b.contact(t, aciStranger, func(r *types.Recipient) { r.Whitelisted = ptr.Ptr(false) })
 	expect("a message request", b.stranger)
@@ -505,9 +523,13 @@ func TestBackground(t *testing.T) {
 	}
 }
 
-// running bridges an incoming call and returns its login's client.
+// running bridges an incoming call that goes on until something ends it, and returns its login's
+// client. LiveKit does not answer: with relays' failing one the call would end by itself.
 func running(t *testing.T, b *testBridge, id uint64) *SignalClient {
 	t.Helper()
+	b.hs.mu.Lock()
+	b.hs.sfu = func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	b.hs.mu.Unlock()
 	b.peer.call(t, offerMsg(id))
 	b.eventually(t, "the call", func() bool { return b.client().calls.Bridged(id) })
 	return b.client()

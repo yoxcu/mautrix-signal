@@ -33,6 +33,7 @@ import (
 
 	"github.com/google/uuid"
 	up "go.mau.fi/util/configupgrade"
+	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -44,6 +45,7 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/connector/signalcalls"
 	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
 	"go.mau.fi/mautrix-signal/pkg/signalid"
+	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 
 	"wa-rtc-bridge/pkg/bridge"
 	"wa-rtc-bridge/pkg/logid"
@@ -196,9 +198,8 @@ type callResolver struct {
 
 var _ portal.Resolver = callResolver{}
 
-// Inbound finds the portal of the login's chat with an offer's caller. A message request's
-// counts as none: an answer would show the caller that the account is online. (Outbound
-// finds it, and signalcalls refuses the call with the reason.)
+// Inbound finds the portal of the login's chat with an offer's caller. A chat the user has
+// not accepted counts as none. (Outbound finds it: there the user acts first.)
 func (r callResolver) Inbound(ctx context.Context, login portal.LoginKey, peer string) (*portal.Room, error) {
 	aci, err := uuid.Parse(peer)
 	if err != nil {
@@ -222,10 +223,28 @@ func (r callResolver) Inbound(ctx context.Context, login portal.LoginKey, peer s
 	contact, err := sc.Client.Store.RecipientStore.LoadAndUpdateRecipient(ctx, aci, uuid.Nil, nil)
 	if err != nil {
 		return nil, logid.MaskError(err)
-	} else if contact.ProbablyMessageRequest() {
-		return nil, fmt.Errorf("a message request: %w", portal.ErrNoPortal)
+	}
+	if ok, err := r.accepted(ctx, sc, p, contact); err != nil {
+		return nil, logid.MaskError(err)
+	} else if !ok {
+		return nil, fmt.Errorf("a chat not accepted yet: %w", portal.ErrNoPortal)
 	}
 	return room, nil
+}
+
+// accepted reports whether the user is known to have accepted the DM p with contact: Signal's
+// storage says so, or p holds a message of theirs. Unknown is no: the call would be answered
+// while it rings, which shows a stranger that the account is online, and upstream's notice of
+// a stranger's first call makes the portal for a second one.
+func (r callResolver) accepted(ctx context.Context, sc *SignalClient, p *bridgev2.Portal, contact *types.Recipient) (ok bool, err error) {
+	if contact.ProbablyMessageRequest() {
+		return false, nil
+	} else if ptr.Val(contact.Whitelisted) {
+		return true, nil
+	}
+	err = r.s.Bridge.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM message WHERE bridge_id=$1 AND room_id=$2 AND room_receiver=$3 AND sender_id=$4)`,
+		r.s.Bridge.ID, p.ID, p.Receiver, signalid.MakeUserID(sc.Client.Store.ACI)).Scan(&ok)
+	return
 }
 
 // Outbound finds the DM portal with the Matrix room ID roomID and its login, or nil: any

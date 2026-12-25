@@ -292,10 +292,20 @@ type room struct {
 	ghost id.UserID
 }
 
-// portal makes the portal with p, by a text from them, and joins it.
+// portal makes the portal with p, by a text from them, joins it and answers: without that they
+// could not ring.
 func (w *world) portal(t *testing.T, p *signalPeer) *room {
 	t.Helper()
 	p.text(t, "hello")
+	r := w.room(t, p)
+	r.say(t, "hello yourself")
+	waitUntil(t, "our answer", 20*time.Second, func() bool { return p.hasText("hello yourself") })
+	return r
+}
+
+// room joins the portal with p once there is one.
+func (w *world) room(t *testing.T, p *signalPeer) *room {
+	t.Helper()
 	r := &room{w: w}
 	key := networkid.PortalKey{ID: signalid.MakeDMPortalID(libsignalgo.NewACIServiceID(p.aci)), Receiver: w.login}
 	waitUntil(t, "the portal", 20*time.Second, func() bool {
@@ -824,6 +834,7 @@ func TestSynapse(t *testing.T) {
 	step("declined by the contact", testDeclinedByContact)
 	step("answered on the phone", testAnsweredOnPhone)
 	step("texts during a call", testTexts)
+	step("a stranger", testStranger)
 	step("a second contact", testSecondContact)
 	step("both call each other", testGlare)
 	step("a network loss at Signal", testRelayLoss)
@@ -1100,6 +1111,35 @@ func testTexts(t *testing.T, w *world, r *room) {
 	goesOn(t, c, "after the texts")
 	e.hangUp(t)
 	ended(t, c, 10*time.Second, sig.EndRemote)
+	r.waitGone(t, 10*time.Second)
+}
+
+// A stranger does not ring, not even once upstream's notice of their first call has made the
+// portal, and their client gets no answer to the offer. Once bob has written to them they ring.
+func testStranger(t *testing.T, w *world, _ *room) {
+	at := time.Now()
+	call := func() {
+		t.Helper()
+		c := w.other.dial(t, false)
+		select {
+		case <-c.Connected():
+			t.Error("a stranger's offer was answered")
+		case <-time.After(5 * time.Second):
+		}
+		c.Hangup("done")
+	}
+	call()
+	r := w.room(t, w.stranger)
+	call()
+	r.expect(t, at, 10*time.Second, append(upstreamPair, upstreamPair...)...)
+	r.quiet(t, at)
+	w.portal(t, w.stranger)
+	time.Sleep(2 * time.Second)
+	at = time.Now()
+	c := w.other.dial(t, false)
+	r.ring(t, at)
+	await(t, "the answer that a stranger does not get", c.Connected())
+	c.Hangup("done")
 	r.waitGone(t, 10*time.Second)
 }
 
