@@ -255,6 +255,7 @@ type callState struct {
 	farDone  <-chan struct{} // far's Done; nil while there is no leg
 	ready    <-chan struct{} // far's Ready; nil while there is no leg and once seen
 	accepted <-chan struct{} // outbound's accept; nil inbound and once seen
+	sounded  bool            // the far side's first sound in our Matrix track is logged
 
 	notification id.EventID                // our ring, "" if none was sent
 	members      map[string]rtc.CallMember // others' call.member state: state key → the newest event seen
@@ -822,6 +823,7 @@ func (r *callState) stats(now time.Time) Stats {
 	}
 	if r.call != nil {
 		s.Matrix = r.call.Stats()
+		r.firstSound(s.Matrix.FirstSound)
 	}
 	for _, t := range s.Matrix.LK.Tracks {
 		r.totals.lkPackets += t.Packets
@@ -836,6 +838,18 @@ func (r *callState) stats(now time.Time) Stats {
 		r.o.OnStats(now, s)
 	}
 	return s
+}
+
+// firstSound logs once when the far side's first sound went into our Matrix track: with the
+// far leg's own lines it shows on which side of the bridge a call's start went missing.
+func (r *callState) firstSound(at time.Time) {
+	if r.sounded || !r.answered() || at.IsZero() {
+		return
+	}
+	r.sounded = true
+	r.log.Info().Float64("after_answer_s", at.Sub(r.out.Answered).Seconds()).Float64("after_join_s", at.Sub(r.out.FirstJoin).Seconds()).
+		Bool("track_bound", !r.out.Bound.IsZero() && r.out.Bound.Before(at)).
+		Msg("first sound from " + r.o.Network.Name + " written to our Matrix track")
 }
 
 // teardown ends what the result says must end: an answered WhatsApp leg is hung up,

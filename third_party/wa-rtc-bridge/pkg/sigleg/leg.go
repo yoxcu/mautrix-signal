@@ -78,7 +78,7 @@ type Leg struct {
 // silently.
 func New(ctx context.Context, c Call, log zerolog.Logger) *Leg {
 	l := &Leg{c: c, ctx: ctx, log: log, proceeded: make(chan struct{})}
-	l.init(c)
+	l.init(c, log)
 	go func() {
 		defer close(l.proceeded)
 		defer guard.Recover(log, func() { l.proceedErr = guard.ErrPanic })
@@ -166,6 +166,7 @@ func (l *Leg) EndReason() string {
 // full take kept for LastStats (one source for both directions), and the video (video.go).
 type callMedia struct {
 	c     OutCall
+	audio audioLog
 	video media.VideoSwitch // the peer's frames and camera state, to SendVideoTo's sink
 
 	mu       sync.Mutex // the rest; never held while calling out
@@ -189,7 +190,11 @@ func (m *callMedia) Ready() <-chan struct{} { return m.c.Ready() }
 // peer's audio ring, and our audio as sig.Stats.Tx. The full take is kept for
 // LastStats.
 func (m *callMedia) Stats() (rx, tx media.RingStats) {
+	ended := closed(m.c.Ended())
 	s := m.c.Stats()
+	if closed(m.c.Accepted()) {
+		m.audio.take(s, ended)
+	}
 	m.mu.Lock()
 	m.last = s
 	m.mu.Unlock()

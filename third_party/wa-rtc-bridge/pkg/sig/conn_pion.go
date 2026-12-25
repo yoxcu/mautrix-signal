@@ -96,6 +96,8 @@ type pionConn struct {
 	reorder    *media.Reorder
 	stream     *media.OpusStream
 	rr         rrState
+	arrived    arrivals
+	sound      bool       // the stream has just decoded its first sound
 	video      *connVideo // nil = no video
 
 	mu sync.Mutex // guards st
@@ -124,6 +126,7 @@ func newPionConn(cc connConfig) (connection, error) {
 		_ = agent.Close()
 		return nil, err
 	}
+	p.stream.OnSound = func() { p.sound = true }
 	if cc.video != nil {
 		p.video = newConnVideo(p, cc.video)
 	}
@@ -304,6 +307,7 @@ func (p *pionConn) close() {
 
 func (p *pionConn) stats() Stats {
 	s := p.takeStats()
+	s.Jitter = p.rr.now()
 	s.Reorder = p.reorder.Take()
 	s.Stream = p.stream.Take()
 	if p.video != nil {
@@ -404,6 +408,13 @@ func (p *pionConn) readLoop() {
 	}
 }
 
+func (p *pionConn) localAudioSSRC() uint32 {
+	if p.cc.role == roleCaller {
+		return callerAudioSSRC
+	}
+	return calleeAudioSSRC
+}
+
 func (p *pionConn) remoteAudioSSRC() uint32 {
 	if p.cc.role == roleCaller {
 		return calleeAudioSSRC
@@ -460,7 +471,8 @@ func (p *pionConn) collectForDiagnosis(h rtp.Header, pkt []byte) {
 }
 
 func (p *pionConn) readAudio(rp rtp.Packet) {
-	p.rr.update(rp.Header, time.Now())
+	now := time.Now()
+	p.rr.update(rp.Header, now)
 	if !p.media.Load() {
 		// RingRTC's callee plays nothing before its accept (rr/core/connection.rs:931).
 		p.count(func(s *Stats) { s.EarlyAudio++ })
@@ -472,6 +484,7 @@ func (p *pionConn) readAudio(rp rtp.Packet) {
 			s.OpusMin = len(pl)
 		}
 		s.OpusMax = max(s.OpusMax, len(pl))
+		p.arrived.take(s, rp.Timestamp, media.OpusPacketTicks48(pl), now)
 		if media.OpusHasLBRR(pl) {
 			s.LBRR++
 		}
@@ -482,7 +495,7 @@ func (p *pionConn) readAudio(rp rtp.Packet) {
 	})
 	// The payload aliases the read buffer, and the Reorder may hold it.
 	pkt := media.RTPPacket{Seq: rp.SequenceNumber, TS: rp.Timestamp, Payload: append([]byte(nil), pl...)}
-	p.writeAudio(p.reorder.Push(pkt, time.Now()))
+	p.writeAudio(p.reorder.Push(pkt, now))
 }
 
 func (p *pionConn) writeAudio(out []media.Ordered) {
@@ -490,6 +503,10 @@ func (p *pionConn) writeAudio(out []media.Ordered) {
 		p.stream.Write(o)
 		if len(o.Payload) > 0 && !p.ready.Swap(true) {
 			p.cc.events(connEvent{kind: evReady})
+		}
+		if p.sound {
+			p.sound = false
+			p.cc.events(connEvent{kind: evSound})
 		}
 	}
 }
@@ -534,6 +551,12 @@ func (p *pionConn) readRTCP(pkt []byte) {
 		}
 		for _, r := range pkts {
 			s.RTCPIn[rtcpType(r)]++
+			switch r := r.(type) {
+			case *rtcp.SenderReport:
+				s.peerReport(p.localAudioSSRC(), r.Reports)
+			case *rtcp.ReceiverReport:
+				s.peerReport(p.localAudioSSRC(), r.Reports)
+			}
 		}
 	})
 	for _, r := range pkts {

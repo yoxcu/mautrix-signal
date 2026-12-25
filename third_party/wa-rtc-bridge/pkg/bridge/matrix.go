@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -79,6 +80,7 @@ type MatrixStats struct {
 	// none.
 	CameraSwitches int
 	CameraOn       bool      // a Matrix camera is on now, also one not forwarded for its codec
+	FirstSound     time.Time // when the source of the last Play first had more than silence; zero = not yet
 	Tiles          TileStats // of the far side's people; zero without any (ShowPeople)
 	Hides          int       // how often our own tile hid behind theirs (m8b-plan D70)
 }
@@ -370,6 +372,7 @@ type matrixCall struct {
 	log      zerolog.Logger
 	mix      *media.Mixer
 	tx       media.Switch      // what our track publishes
+	sound    atomic.Int64      // MatrixStats.FirstSound in Unix ns, 0 = not yet
 	toMatrix media.VideoSwitch // VideoIn (WhatsApp → Matrix): to our camera track once it is published
 	toFar    media.VideoSwitch // SendVideoTo's sink (Matrix → far side): the VP8 stage's picture and our camera state
 
@@ -465,7 +468,13 @@ func (c *matrixCall) watch() {
 }
 
 // Play sets what our track publishes from the next 20 ms frame on; nil = silence.
-func (c *matrixCall) Play(src media.Source) { c.tx.Set(src) }
+func (c *matrixCall) Play(src media.Source) {
+	c.tx.Set(nil) // the old source can set no sound any more
+	c.sound.Store(0)
+	if src != nil {
+		c.tx.Set(media.OnSound(src, func() { c.sound.Store(time.Now().UnixNano()) }))
+	}
+}
 
 // ShowPeople gives each of people a tile until Hangup, if the room can join as them
 // (Matrix.WithPeople). Call it once, after ConnectMedia, whose codec the tiles take.
@@ -655,6 +664,9 @@ func (c *matrixCall) Stats() MatrixStats {
 	}
 	if c.tiles != nil {
 		s.Tiles = c.tiles.take()
+	}
+	if ns := c.sound.Load(); ns != 0 {
+		s.FirstSound = time.Unix(0, ns)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

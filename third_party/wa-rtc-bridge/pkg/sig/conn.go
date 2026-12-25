@@ -100,6 +100,7 @@ const (
 	evPair                               // the selected pair changed
 	evData                               // an RTP data message arrived (after its timestamp and size checks)
 	evReady                              // the first inbound audio packet was decoded
+	evSound                              // the first that was more than silence (media.IsSound)
 	evDiagnosis                          // SD13's key diagnosis ran
 	evPanic                              // its code panicked: the call cannot go on
 )

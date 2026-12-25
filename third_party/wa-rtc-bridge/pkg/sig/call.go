@@ -476,7 +476,11 @@ func (c *Call) onConnEvent(l *leg, ev connEvent) {
 		case <-c.ready:
 		default:
 			close(c.ready)
-			c.log.Info().Msg("signal media flowing (first inbound packet decoded)")
+			c.log.Info().Int64("after_accept_ms", c.sinceAccept()).Msg("signal media flowing (first inbound packet decoded)")
+		}
+	case evSound:
+		if !c.outgoing || l == c.active {
+			c.log.Info().Int64("after_accept_ms", c.sinceAccept()).Msg("signal first sound decoded")
 		}
 	case evPanic:
 		c.fail()
@@ -489,6 +493,13 @@ func (c *Call) onConnEvent(l *leg, ev connEvent) {
 		}
 		c.legLog(l, c.log.Warn()).Str("diagnosis", ev.text).Msg("signal SRTP: inbound packets fail authentication")
 	}
+}
+
+// sinceAccept is for the log, in ms.
+func (c *Call) sinceAccept() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.info.Accepted).Milliseconds()
 }
 
 // legLog adds a caller's leg device to a line; a callee's log has its one device already.
