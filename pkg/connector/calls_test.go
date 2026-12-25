@@ -61,20 +61,16 @@ const (
 
 func init() {
 	testOffer = newOffer
-	setting := func(v string) func(*testing.T, *testBridge) {
-		return func(_ *testing.T, b *testBridge) { b.DB.KV.Set(context.Background(), settingKey, v) }
-	}
 	offVariants = append(offVariants,
-		offVariant{name: "calls enabled, never chosen", config: callsEnabled},
-		offVariant{name: "calls enabled, off", config: callsEnabled, before: setting("off")},
-		offVariant{name: "calls enabled, unknown setting", config: callsEnabled, before: setting("loud")},
-		offVariant{name: "calls enabled, unreadable setting", config: callsEnabled, before: func(t *testing.T, b *testBridge) {
+		offVariant{name: "calls enabled, off", config: callsEnabled, answers: true, before: stored("off")},
+		offVariant{name: "calls enabled, unknown setting", config: callsEnabled, answers: true, before: stored("loud")},
+		offVariant{name: "calls enabled, unreadable setting", config: callsEnabled, answers: true, before: func(t *testing.T, b *testBridge) {
 			if _, err := b.db.Exec(context.Background(), "ALTER TABLE kv_store RENAME TO kv_gone"); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		// The script goes on while the call's late-answer window is open.
-		offVariant{name: "calls used, off again", config: callsEnabled, middle: func(t *testing.T, b *testBridge) {
+		offVariant{name: "calls used, off again", config: callsEnabled, answers: true, before: stored("off"), middle: func(t *testing.T, b *testBridge) {
 			b.relays()
 			b.calls(t, "video")
 			b.contact(t, aciPeer, func(r *types.Recipient) { r.Whitelisted = ptr.Ptr(true) })
@@ -85,6 +81,33 @@ func init() {
 			b.eventually(t, "the end notice", func() bool { return len(b.notices(room)) > 0 })
 			b.calls(t, "off")
 		}})
+}
+
+// stored is an offVariant's before: v is the owner's setting in the bridge's DB.
+func stored(v string) func(*testing.T, *testBridge) {
+	return func(_ *testing.T, b *testBridge) { b.DB.KV.Set(context.Background(), settingKey, v) }
+}
+
+// With calls off, Element's button is answered as on WhatsApp: the bot's notice, the ring declined
+// for the contact, and nobody joins or goes to Signal (TestOffIsUpstream has the rest).
+func TestCallsOffButton(t *testing.T) {
+	b := newTestBridge(t, callsEnabled, (*testBridge).relays, func(b *testBridge) { stored("off")(t, b) })
+	room := b.portalWith(t, b.peer)
+	lines := b.tr.do(t, "the button", func() {
+		b.button(room)
+		b.eventually(t, "the notice", func() bool { return len(b.notices(room)) > 0 })
+	})
+	if n := b.notices(room); len(n) != 1 || !strings.HasPrefix(n[0], "Signal calls are off for you.") {
+		t.Errorf("notices %q", n)
+	}
+	for _, l := range lines {
+		if strings.Contains(l, "CallMessage") || strings.Contains(l, memberType) {
+			t.Errorf("sent %s", l)
+		}
+	}
+	if b.client().calls.Connected() {
+		t.Error("the login has calls")
+	}
 }
 
 // newOffer is a real endpoint's offer.
@@ -121,6 +144,12 @@ func (b *testBridge) relays() {
 	b.signal.relays = func() (uint32, string) {
 		return 200, `{"relays":[{"username":"u","password":"p","ttl":86400,"urls":["turn:127.0.0.1:9"]}]}`
 	}
+}
+
+// callsOn waits until the login has calls, which they are without a command.
+func (b *testBridge) callsOn(t testing.TB) {
+	t.Helper()
+	b.eventually(t, "calls", b.client().calls.Connected)
 }
 
 // calls is the owner's command `calls`, and waits for the login to follow it.
@@ -269,7 +298,7 @@ func TestInitCalls(t *testing.T) {
 	const section = "#### Calls\n" +
 		"**call** - Call this chat on Signal as a voice call: you get a voice ring here; answer it and Signal rings the contact. " +
 		"For a video call to a contact, use the video call button.\n" +
-		"**calls** [off/voice/video] - Show or change how your Signal calls are bridged: off (the default), voice or video.\n\n"
+		"**calls** [off/voice/video] - Show or change how your Signal calls are bridged: off, voice or video (the default).\n\n"
 	if h := help(on); !strings.Contains(h, section) {
 		t.Errorf("the help lacks our section:\n%s", h)
 	}
@@ -277,8 +306,7 @@ func TestInitCalls(t *testing.T) {
 
 // The commands, as the owner types them, with the setting in the bridge's DB.
 func TestCallsCommands(t *testing.T) {
-	b := newTestBridge(t, callsEnabled)
-	b.relays()
+	b := newTestBridge(t, callsEnabled, (*testBridge).relays)
 	room := b.portalWith(t, b.peer)
 	say := func(body string) string {
 		t.Helper()
@@ -287,7 +315,7 @@ func TestCallsCommands(t *testing.T) {
 		b.eventually(t, "the reply to "+body, func() bool { return len(b.notices(room)) > before })
 		return b.notices(room)[before]
 	}
-	if got := say("!signal calls"); !strings.HasPrefix(got, "Your Signal calls: **off**.") {
+	if got := say("!signal calls"); !strings.HasPrefix(got, "Your Signal calls: **video**.") {
 		t.Errorf("%q", got)
 	}
 	if got := say("!signal calls voice"); !strings.HasPrefix(got, "Your Signal calls: **voice**, from the next call on.") {
@@ -311,10 +339,9 @@ func TestCallsCommands(t *testing.T) {
 // An offer the hub takes: the ghost joins the call, and neither the offer nor the end posts
 // upstream's notice. Texts go both ways meanwhile.
 func TestIncomingBridged(t *testing.T) {
-	b := newTestBridge(t, callsEnabled)
-	b.relays()
+	b := newTestBridge(t, callsEnabled, (*testBridge).relays)
 	room := b.portalWith(t, b.peer)
-	b.calls(t, "video")
+	b.callsOn(t)
 	b.peer.call(t, offerMsg(5))
 	b.eventually(t, "the ghost's membership", func() bool { return len(b.hs.events(room, memberType)) > 0 })
 	if m := b.hs.events(room, memberType)[0]; m.Sender != testGhost(aciPeer) {
@@ -386,8 +413,6 @@ func TestIncomingLeftAlone(t *testing.T) {
 			}
 		}
 	}
-	b.conn.calls.Command(t.Context(), testOwner, []string{"video"})
-	b.tr.settle(t)
 	expect("no relays", b.peer)
 	b.conn.calls.Command(t.Context(), testOwner, []string{"off"})
 	time.Sleep(time.Second) // else the hub tells the session of the newest setting only
@@ -503,10 +528,9 @@ func TestCallResolver(t *testing.T) {
 
 // In a push-only run neither a login nor a Matrix event reaches the hub.
 func TestBackground(t *testing.T) {
-	b := newTestBridge(t, callsEnabled)
-	b.relays()
+	b := newTestBridge(t, callsEnabled, (*testBridge).relays)
 	room := b.portalWith(t, b.peer)
-	b.calls(t, "video")
+	b.callsOn(t)
 	b.Background = true
 	defer func() { b.Background = false }()
 	login := &bridgev2.UserLogin{UserLogin: b.login.UserLogin, Bridge: b.Bridge, Log: zerolog.Nop()}
@@ -542,10 +566,9 @@ func (b *testBridge) ended(t testing.TB, room id.RoomID, notices int) {
 
 // A logout ends the call first: its hangup is sent before the device is unlinked.
 func TestLogoutEndsCall(t *testing.T) {
-	b := newTestBridge(t, callsEnabled)
-	b.relays()
+	b := newTestBridge(t, callsEnabled, (*testBridge).relays)
 	b.portalWith(t, b.peer)
-	b.calls(t, "video")
+	b.callsOn(t)
 	c := running(t, b, 5)
 	c.LogoutRemote(b.login.Log.WithContext(t.Context()))
 	if c.calls.Connected() || !strings.Contains(b.log.String(), "calls detached") {
@@ -561,10 +584,9 @@ func TestLogoutEndsCall(t *testing.T) {
 // signalmeow's key check, which clears them and closes the sockets first, the call ends too.
 func TestLoggedOutEndsCall(t *testing.T) {
 	for _, keysFirst := range []bool{false, true} {
-		b := newTestBridge(t, callsEnabled)
-		b.relays()
+		b := newTestBridge(t, callsEnabled, (*testBridge).relays)
 		room := b.portalWith(t, b.peer)
-		b.calls(t, "video")
+		b.callsOn(t)
 		c := running(t, b, 5)
 		n := len(b.notices(room))
 		start := time.Now()
@@ -595,10 +617,9 @@ func TestLoggedOutEndsCall(t *testing.T) {
 // allows, also when Signal does not answer any more (upstream then waits up to 5 s for its
 // websocket's close by itself).
 func TestShutdownInCall(t *testing.T) {
-	b := newTestBridge(t, callsEnabled)
-	b.relays()
+	b := newTestBridge(t, callsEnabled, (*testBridge).relays)
 	b.portalWith(t, b.peer)
-	b.calls(t, "video")
+	b.callsOn(t)
 	running(t, b, 5)
 	b.signal.mu.Lock() // the server answers nothing from here on
 	start := time.Now()
@@ -629,10 +650,9 @@ func TestNextGeneration(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := newTestBridge(t, callsEnabled)
-			b.relays()
+			b := newTestBridge(t, callsEnabled, (*testBridge).relays)
 			room := b.portalWith(t, b.peer)
-			b.calls(t, "video")
+			b.callsOn(t)
 			old := running(t, b, 5)
 			n := len(b.notices(room))
 			renew(t, b)

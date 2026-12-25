@@ -55,12 +55,12 @@ var (
 
 // waNet is WhatsApp (waportal.Network, which this package may not import; that package's
 // test pins the values), sigNet a network
-// without group calls whose users opt in.
+// without group calls.
 var (
 	waNet = Network{Network: bridge.Network{Name: "WhatsApp", Codec: media.H264}, GhostDevice: "WAVOICE", BotDevice: "WABOT",
 		KVPrefix: "wa_rtc_calls", Groups: true}
 	sigNet = Network{Network: bridge.Network{Name: "Signal", Codec: media.VP8}, GhostDevice: "SIGVOICE", BotDevice: "SIGBOT",
-		KVPrefix: "signal_rtc_calls", OptIn: true}
+		KVPrefix: "signal_rtc_calls"}
 )
 
 // waNet's devices and texts, as most tests expect them; TestTexts has the texts' wording.

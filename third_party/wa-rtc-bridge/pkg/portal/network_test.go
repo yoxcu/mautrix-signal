@@ -94,8 +94,7 @@ func TestTexts(t *testing.T) {
 		if strings.Contains(strings.ToLower(got), "whatsapp") || strings.Contains(got, "!wa") || strings.Contains(got, "group") {
 			t.Errorf("Signal's %s: %q", kind, got)
 		}
-		if want := strings.NewReplacer("WhatsApp", "Signal", "!wa ", "!signal ", "off, voice or video (the default)",
-			"off (the default), voice or video").Replace(waTexts[kind]); got != want &&
+		if want := strings.NewReplacer("WhatsApp", "Signal", "!wa ", "!signal ").Replace(waTexts[kind]); got != want &&
 			kind != "call_help" && kind != "not_portal" { // without their words on groups
 			t.Errorf("Signal's %s:\n got %q\nwant %q", kind, got, want)
 		}
@@ -133,7 +132,6 @@ func TestCallOptionsNetwork(t *testing.T) {
 	if o := e.h.callOptions(label, bridge.VideoCall, e.h.log); o.Network != sigNet.Network {
 		t.Errorf("the core's network %+v, want %+v", o.Network, sigNet.Network)
 	}
-	e.kv.set(sigNet.settingKey(owner), "video")
 	e.attach()
 	leg := e.incoming(e.l, "CALL1", peerA, false)
 	if c := e.ghostJoined(t); c.cli.DeviceID != sigNet.GhostDevice {
@@ -157,7 +155,6 @@ func TestSignalIDsMasked(t *testing.T) {
 	e := newEnvOn(t, sigNet, Config{RingRecipientWorkaround: true})
 	e.res.rooms[roomA] = Room{ID: roomA, Ghost: ghost, Owner: owner, Peer: aci}
 	e.hs.portal(roomA, ghost, true)
-	e.kv.set(sigNet.settingKey(owner), "video")
 	e.kv.set(sigNet.markersKey(aci), `[{"room":"!a:hs","user":"`+string(ghost)+`","device":"SIGVOICE","id":"1"}]`)
 	e.res.login = aci
 	e.l = e.h.Attach("gen1", aci, owner, e.sess)

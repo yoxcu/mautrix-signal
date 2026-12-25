@@ -805,7 +805,7 @@ func (w *world) checkOutside(t *testing.T) {
 }
 
 // TestSynapse runs in order on one bridge database, as the runbook docs/sg5.md does: calls
-// disabled, enabled but not chosen, then on.
+// disabled, then enabled, which is on without a command, and off again at the end.
 func TestSynapse(t *testing.T) {
 	w := newWorld(t)
 	w.start(t, false)
@@ -819,11 +819,8 @@ func TestSynapse(t *testing.T) {
 	}
 	step("calls disabled", testDisabled)
 	w.edit(t, func(c obj) { c["network"].(obj)["calls"].(obj)["enabled"] = true })
-	w.start(t, false)
-	step("calls enabled, not chosen", testNotChosen)
-	n := w.relayRequests()
-	r.calls(t, "video")
-	w.waitRelays(t, n)
+	w.start(t, true)
+	step("calls enabled, on without a command", testOnByDefault)
 
 	step("incoming voice call", testIncomingVoice)
 	step("incoming video call, both cameras", testIncomingVideo)
@@ -855,20 +852,27 @@ func TestSynapse(t *testing.T) {
 // upstream's notices for a call that is not bridged.
 var upstreamPair = []string{"Incoming call", "Call ended"}
 
-// leftAlone makes a call each way, and expects upstream's behaviour: its notices, and nothing for
-// Element's button.
-func leftAlone(t *testing.T, w *world, r *room) {
+// leftAlone makes a call each way that is not bridged: upstream's notices for the incoming one,
+// and only the notices button for Element's.
+func leftAlone(t *testing.T, w *world, r *room, button ...string) {
 	t.Helper()
 	at := time.Now()
 	c := w.contact.dial(t, false)
 	r.expect(t, at, 10*time.Second, upstreamPair[0])
 	c.Hangup("done")
 	r.expect(t, at, 10*time.Second, upstreamPair...)
+	r.quiet(t, at)
+	at = time.Now()
 	e := r.join(t, rtc.IntentAudio)
 	time.Sleep(5 * time.Second)
 	e.hangUp(t)
-	r.expect(t, at, time.Second, upstreamPair...)
-	r.quiet(t, at)
+	r.expect(t, at, time.Second, button...)
+	if len(button) == 0 {
+		r.quiet(t, at)
+	}
+	if r.ghostIn(t) {
+		t.Error("the ghost is in the call")
+	}
 	w.contact.idle(t)
 }
 
@@ -881,12 +885,11 @@ func testDisabled(t *testing.T, w *world, r *room) {
 	t.Logf("SIGTERM to exit: %v", w.stop(t, syscall.SIGTERM).Round(time.Millisecond))
 }
 
-func testNotChosen(t *testing.T, w *world, r *room) {
-	leftAlone(t, w, r)
-	if n := w.relayRequests(); n != 0 {
-		t.Errorf("%d relay requests before the first `calls`", n)
-	}
-	r.command(t, "calls", "Your Signal calls: **off**")
+// The start has waited for the relays. Without a call the rooms get nothing.
+func testOnByDefault(t *testing.T, w *world, r *room) {
+	at := time.Now().Add(-10 * time.Second)
+	r.command(t, "calls", "Your Signal calls: **video**")
+	r.quiet(t, at)
 }
 
 func testIncomingVoice(t *testing.T, w *world, r *room) {
@@ -1430,5 +1433,5 @@ func testLong(t *testing.T, w *world, r *room) {
 
 func testOffAgain(t *testing.T, w *world, r *room) {
 	r.calls(t, "off")
-	leftAlone(t, w, r)
+	leftAlone(t, w, r, "Signal calls are off for you.")
 }

@@ -21,11 +21,8 @@ func TestSettingNames(t *testing.T) {
 			t.Errorf("parseSetting(%q) succeeded", bad)
 		}
 	}
-	if s := waNet.defaultSetting(); s != settingVideo {
-		t.Errorf("default %v, want video (m6-plan D21)", s)
-	}
-	if s := sigNet.defaultSetting(); s != settingOff {
-		t.Errorf("an opt-in network's default %v, want off (SD73)", s)
+	if defaultSetting != settingVideo {
+		t.Errorf("default %v, want video (m6-plan D21, SD73)", defaultSetting)
 	}
 }
 
@@ -66,7 +63,7 @@ func TestHubSetting(t *testing.T) {
 	if got := e.kv.m[waNet.settingKey(owner)]; got != "video" {
 		t.Errorf("stored %q for video, want it stored explicitly", got)
 	}
-	if s, err := e.h.setting(ctx, carol); s != waNet.defaultSetting() || err != nil {
+	if s, err := e.h.setting(ctx, carol); s != defaultSetting || err != nil {
 		t.Errorf("another user: %v, %v (per Matrix account)", s, err)
 	}
 	e.kv.set(waNet.settingKey(owner), "loud")
@@ -196,7 +193,7 @@ func TestInboundSetting(t *testing.T) {
 		}
 		want := tc.setting
 		if want == "" {
-			want = waNet.defaultSetting().String()
+			want = defaultSetting.String()
 		}
 		if line := e.logs.line("incoming call: bridging it into the portal"); line["setting"] != want {
 			t.Errorf("offer line %v, want setting %s", line, want)

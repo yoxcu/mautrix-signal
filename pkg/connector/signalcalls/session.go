@@ -43,13 +43,12 @@ import (
 	"wa-rtc-bridge/pkg/sigleg"
 )
 
-// Network is Signal as the hub sees it. Calls are opt-in (SD73).
+// Network is Signal as the hub sees it.
 var Network = portal.Network{
 	Network:     sigleg.Network,
 	GhostDevice: "SIGVOICE",
 	BotDevice:   "SIGBOT",
 	KVPrefix:    "signal_rtc_calls",
-	OptIn:       true,
 }
 
 // How long an offer holds up the login's other messages: signalmeow handles one at a time,
@@ -126,8 +125,8 @@ type Session struct {
 var _ portal.Switched = (*Session)(nil)
 
 // Attach attaches the call layer to a login's new signalmeow client, which must not be
-// connected yet. Nothing goes to Signal, and nothing is received, before the owner's first
-// `calls voice` or `calls video` (SetCallsOn). Nil on a nil hub.
+// connected yet. Calls are on unless the owner turned them off (SetCallsOn); while they are
+// off nothing goes to Signal and nothing is received. Nil on a nil hub.
 func Attach(h *portal.Hub, cli *signalmeow.Client, o Options) (*Session, error) {
 	if h == nil {
 		return nil, nil

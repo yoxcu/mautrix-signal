@@ -33,12 +33,15 @@ const (
 	settingVideo
 )
 
+// defaultSetting is the setting of a user who never chose one, on every network (SD73).
+const defaultSetting = settingVideo
+
 // turnOnSetting is the setting the texts name to turn calls on.
 const turnOnSetting = settingVideo
 
 // settingNames are the settings' names: the stored form, the command's arguments, and
 // every text that lists them (built from it, as the default's mark is from
-// Network.defaultSetting).
+// defaultSetting).
 var settingNames = [...]string{settingOff: "off", settingVoice: "voice", settingVideo: "video"}
 
 // settingTexts say what each setting does, in the command's replies.
@@ -52,14 +55,14 @@ var settingTexts = [...]string{
 
 // CommandName, CommandArgs and Network.CommandHelp are the bot command's (bridgev2's
 // commands.FullHandler Name and HelpMeta Args, Description), registered by the glue. The
-// last two are built from settingNames and Network.defaultSetting.
+// last two are built from settingNames and defaultSetting.
 const CommandName = "calls"
 
 var CommandArgs = "[" + strings.Join(settingNames[:], "/") + "]"
 
 func (n Network) CommandHelp() string {
 	return "Show or change how your " + n.Name + " calls are bridged: " + listSettings(func(s callSetting) string {
-		if s == n.defaultSetting() {
+		if s == defaultSetting {
 			return s.String() + " (the default)"
 		}
 		return s.String()
@@ -113,7 +116,7 @@ func (s callSetting) limit(m bridge.VideoMode) bridge.VideoMode {
 	return bridge.VideoNone
 }
 
-// setting is user's setting: the one reader of the key. No key is Network.defaultSetting; an
+// setting is user's setting: the one reader of the key. No key is defaultSetting; an
 // unknown value is an error. It bounds the read itself, so callers pass a live context:
 // a lookup's context is cancelled once the lookup returned, and the read would fail.
 func (h *Hub) setting(ctx context.Context, user id.UserID) (callSetting, error) {
@@ -124,20 +127,13 @@ func (h *Hub) setting(ctx context.Context, user id.UserID) (callSetting, error) 
 	case err != nil:
 		return 0, err
 	case raw == "":
-		return h.net.defaultSetting(), nil
+		return defaultSetting, nil
 	}
 	s, ok := parseSetting(raw)
 	if !ok {
 		return 0, errUnknownSetting
 	}
 	return s, nil
-}
-
-// leftAlone reports whether the user with this answer of Hub.setting is one of an OptIn
-// network with their calls off, or with a setting that cannot be read: what they do in their
-// portals is then none of the hub's business (SD73).
-func (n Network) leftAlone(s callSetting, err error) bool {
-	return n.OptIn && (err != nil || s == settingOff)
 }
 
 // tellSwitched tells l's session whether its owner's calls are on: now, after every

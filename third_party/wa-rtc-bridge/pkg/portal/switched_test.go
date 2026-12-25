@@ -17,97 +17,40 @@ import (
 	"wa-rtc-bridge/pkg/matrix/rtc"
 )
 
-// everything sends what may reach a hub from roomA and the network: a call button with its
-// ring, a legacy invite, a Matrix 2.0 membership, an incoming call. It leaves the button's
-// call again.
-func (e *env) everything(t *testing.T, callID string) {
-	t.Helper()
-	m := e.ownerJoins(roomA)
-	e.h.OnEvent(t.Context(), notification(roomA, owner, m.ID))
-	e.h.OnEvent(t.Context(), &event.Event{Type: event.CallInvite, Sender: owner, RoomID: roomA, ID: "$inv",
-		Content: event.Content{Raw: map[string]any{"call_id": "legacy1", "version": "1"}}})
-	e.h.OnEvent(t.Context(), &event.Event{Type: event.Type{Type: StickyMemberType, Class: event.MessageEventType},
-		Sender: owner, RoomID: roomA, ID: "$sticky"})
-	e.incoming(e.l, callID, peerA, true)
-	time.Sleep(2 * time.Minute) // everything the hub would send is out
-	e.ownerLeaves(roomA)
-	synctest.Wait()
-	if e.h.Bridged(loginA, callID) || !e.idle(roomA) || e.sess.dials.Load() != 0 {
-		t.Error("a call was bridged or dialled")
-	}
-}
-
-func (e *env) requestCount() int { return len(e.hs.requests(func(hsReq) bool { return true })) }
-
-// An OptIn network's user who has not turned calls on, or whose setting cannot be read, is
-// left alone: not one request to the homeserver, whatever happens in their portals (SD73).
-func TestOptInSilent(t *testing.T) {
-	for name, setup := range map[string]func(e *env){
-		"never chosen": func(*env) {},
-		"off":          func(e *env) { e.kv.set(sigNet.settingKey(owner), "off") },
-		"unreadable":   func(e *env) { e.kv.err = errors.New("db down") },
-		"unknown":      func(e *env) { e.kv.set(sigNet.settingKey(owner), "loud") },
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				e := newEnvOn(t, sigNet, Config{RingRecipientWorkaround: true})
-				setup(e)
-				before := len(e.kv.m)
-				e.attach()
-				e.everything(t, "CALL1")
-				if reqs := e.hs.requests(func(hsReq) bool { return true }); len(reqs) != 0 {
-					t.Errorf("%d requests, the first %s %s as %s", len(reqs), reqs[0].Method, reqs[0].Path, reqs[0].User)
-				}
-				if len(e.kv.m) != before {
-					t.Errorf("the bridge DB holds %v", e.kv.m)
-				}
-			})
-		})
-	}
-}
-
-// Off again is as silent as never on, also while the last call's late-answer window is open
-// (a WhatsApp user gets the bot's notice there). On, the hub works as any.
-func TestOptInOffAgain(t *testing.T) {
+// Calls are on for a user who never chose (SD73), and that alone sends nothing: not one
+// request to the homeserver and nothing in the bridge DB, whatever else happens in the
+// portals, until there is a call. The first one is bridged without any command.
+func TestNeverChosen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		e := newEnvOn(t, sigNet, Config{})
-		e.attach()
-		if got, want := e.h.Command(t.Context(), owner, []string{"video"}), "Your Signal calls: **video**, from the next call on. "+
-			settingTexts[settingVideo]; got != want {
-			t.Errorf("calls video: %q, want %q", got, want)
+		e := newEnvOn(t, sigNet, Config{RingRecipientWorkaround: true})
+		s := &switched{fakeSession: e.sess}
+		l := e.h.Attach("gen1", loginA, owner, s)
+		defer e.h.Detach("gen1")
+		e.waitSwept(l)
+		s.check(t, "attached", l, true)
+		member := "_" + string(owner) + "_ELEMENT_m.call"
+		for _, evt := range []*event.Event{ // a leave seen late, a decline and a ring of nobody's call
+			{Type: event.Type{Type: rtc.CallMemberType, Class: event.StateEventType}, StateKey: &member, Sender: owner,
+				RoomID: roomA, ID: "$left", Timestamp: time.Now().UnixMilli(), Content: event.Content{Raw: map[string]any{}}},
+			notification(roomA, owner, "$other"),
+			{Type: rtc.DeclineEventType, Sender: owner, RoomID: roomA, ID: "$declined"},
+		} {
+			e.h.OnEvent(t.Context(), evt)
 		}
-		leg := e.incoming(e.l, "CALL1", peerA, true)
+		time.Sleep(time.Hour)
+		if reqs := e.hs.requests(func(hsReq) bool { return true }); len(reqs) != 0 || len(e.kv.m) != 0 {
+			t.Errorf("%d requests, bridge DB %v", len(reqs), e.kv.m)
+		}
+
+		leg := e.incoming(l, "CALL1", peerA, true)
 		if !e.h.Bridged(loginA, "CALL1") {
-			t.Fatal("not bridged with calls on")
+			t.Fatal("the first call is not bridged")
 		}
-		e.ghostJoined(t)
-		waitFor(t, "the ring", func() bool { return len(e.hs.sent(roomA, rtc.NotificationType)) == 1 })
+		if c := e.ghostJoined(t); c.mode != bridge.VideoCall {
+			t.Errorf("joined with %v, want a video call", c.mode)
+		}
 		leg.end("hung up by the peer")
 		e.waitCallOver(roomA)
-		e.h.mu.Lock()
-		late := time.Until(e.h.late[roomA])
-		e.h.mu.Unlock()
-		if late <= 0 {
-			t.Fatal("no late-answer window")
-		}
-		e.h.Command(t.Context(), owner, []string{"off"})
-		before := e.requestCount()
-		e.everything(t, "CALL2")
-		if n := e.requestCount() - before; n != 0 {
-			t.Errorf("%d requests after calls were turned off", n)
-		}
-
-		// A command is answered though: it is the user asking.
-		if got, want := e.call(roomA, owner), sigNet.noticeCallsOff("!wa").text; got != want {
-			t.Errorf("call with calls off: %q, want %q", got, want)
-		}
-
-		e.h.Command(t.Context(), owner, []string{"voice"})
-		e.sess.disconnected.Store(true)
-		e.ownerJoins(roomA)
-		waitFor(t, "the bot's notice", func() bool {
-			return slices.Contains(e.hs.notices(roomA, bot), sigNet.noticeNotConnected().text)
-		})
 	})
 }
 
@@ -141,6 +84,7 @@ func (s *switched) check(t *testing.T, when string, l *Login, want ...bool) {
 func TestSwitched(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnvOn(t, sigNet, Config{})
+		e.kv.set(sigNet.settingKey(owner), "off") // carol never chose
 		ctx := t.Context()
 		a, b, other := &switched{fakeSession: newFakeSession()}, &switched{fakeSession: newFakeSession()},
 			&switched{fakeSession: newFakeSession()}
@@ -155,12 +99,12 @@ func TestSwitched(t *testing.T) {
 		e.kv.change(func() { e.kv.onRead = nil })
 		a.check(t, "attached", la, false)
 		b.check(t, "attached", lb, false)
-		other.check(t, "attached", lo, false)
+		other.check(t, "attached", lo, true)
 
 		e.h.Command(ctx, owner, []string{"voice"})
 		a.check(t, "voice", la, false, true)
 		b.check(t, "voice", lb, false, true)
-		other.check(t, "another user's command", lo, false)
+		other.check(t, "another user's command", lo, true)
 		e.h.Command(ctx, owner, nil) // shows it
 		e.h.Command(ctx, owner, []string{"nonsense"})
 		a.check(t, "no change", la, false, true)
@@ -180,7 +124,7 @@ func TestSwitched(t *testing.T) {
 		again.check(t, "before the retry", l2)
 		time.Sleep(2 * time.Second)
 		again.check(t, "readable again", l2, false)
-		other.check(t, "a failed command", lo, false)
+		other.check(t, "a failed command", lo, true)
 		for _, key := range []string{"b", "a2", "other"} {
 			e.h.Detach(key)
 		}
@@ -192,6 +136,7 @@ func TestSwitched(t *testing.T) {
 func TestSwitchedNewestLast(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnvOn(t, sigNet, Config{})
+		e.kv.set(sigNet.settingKey(owner), "off")
 		slow := true
 		e.kv.onRead = func(key string) {
 			e.kv.mu.Lock()
@@ -294,7 +239,6 @@ func TestOfferDeadline(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := newEnvOn(t, sigNet, Config{})
-				e.kv.set(sigNet.settingKey(owner), "video")
 				e.attach()
 				e.res.inbound = func() { time.Sleep(tc.lookup) }
 				e.kv.change(func() { e.kv.onRead = func(string) { time.Sleep(tc.read) } })

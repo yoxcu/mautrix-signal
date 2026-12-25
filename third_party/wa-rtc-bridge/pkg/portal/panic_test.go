@@ -37,7 +37,6 @@ func (s *panicking) Dial(ctx context.Context, peer string, video bool, offering 
 
 func newPanicEnv(t *testing.T) (*env, *panicking) {
 	e := newEnvOn(t, sigNet, Config{})
-	e.kv.set(sigNet.settingKey(owner), "video")
 	s := &panicking{fakeSession: e.sess}
 	s.what.Store("")
 	e.l = e.h.Attach("gen1", loginA, owner, s)
@@ -116,7 +115,6 @@ func TestPanicFreesTheLogin(t *testing.T) {
 func TestPanicInBackground(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnvOn(t, sigNet, Config{})
-		e.kv.set(sigNet.settingKey(owner), "video")
 		e.kv.onRead = func(key string) {
 			if key == sigNet.markersKey(loginA) {
 				panic("boom")
@@ -140,8 +138,8 @@ func TestPanicInBackground(t *testing.T) {
 	})
 }
 
-// The owner's setting is read once for a membership, so what is silent and what is answered
-// cannot disagree (SD73): the second read here would fail, or find another setting.
+// The owner's setting is read once for a membership, so that one decision holds (SD73): the
+// second read here would fail, or find another setting.
 func TestSettingReadOnce(t *testing.T) {
 	for _, room := range []id.RoomID{roomA, roomG} {
 		t.Run(string(room), func(t *testing.T) {
@@ -166,7 +164,7 @@ func TestSettingReadOnce(t *testing.T) {
 				synctest.Wait()
 				for _, n := range e.hs.notices(room, bot) {
 					if strings.Contains(n, "calls are off") {
-						t.Errorf("notice %q to an OptIn user", n)
+						t.Errorf("notice %q to a user whose calls were on", n)
 					}
 				}
 				if reads != 1 {

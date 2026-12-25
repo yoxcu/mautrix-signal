@@ -22,18 +22,6 @@ type Network struct {
 	// Groups: group portals can be called too, so the texts mention them; every Session is
 	// a GroupSession then.
 	Groups bool
-	// OptIn: a user's calls are off until they turn them on, and while they are off the hub
-	// leaves their rooms alone, as if there were no hub (SD73). Without it calls are on by
-	// default, and a call started in a portal while they are off gets the bot's notice.
-	OptIn bool
-}
-
-// defaultSetting is the setting of a user who never chose one.
-func (n Network) defaultSetting() callSetting {
-	if n.OptIn {
-		return settingOff
-	}
-	return settingVideo
 }
 
 // deviceName is both devices' display name in the users' session lists.

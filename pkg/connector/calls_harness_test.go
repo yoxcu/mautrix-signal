@@ -796,8 +796,9 @@ type testBridge struct {
 func (b *testBridge) stop() { b.stopped.Do(b.Stop) }
 
 // newTestBridge starts the bridge with its default config, and extra appended to the network
-// section's, and logs our account in.
-func newTestBridge(t testing.TB, extra string) *testBridge {
+// section's, and logs our account in. before runs once the bridge and the accounts are there,
+// and before the login is.
+func newTestBridge(t testing.TB, extra string, before ...func(*testBridge)) *testBridge {
 	t.Helper()
 	b := &testBridge{tr: &transcript{}, log: &lockedBuf{}, conn: &SignalConnector{}}
 	b.hs, b.signal = newFakeHS(t, b.tr), newFakeSignal(t, b.tr)
@@ -857,6 +858,9 @@ func newTestBridge(t testing.TB, extra string) *testBridge {
 	b.stranger = b.signal.peer(t, aciStranger, 1, must(libsignalgo.GenerateIdentityKeyPair()))
 	b.signal.account(t, b.conn.Store, aciOurs, 2, ours)
 
+	for _, f := range before {
+		f(b)
+	}
 	user := must(b.GetUserByMXID(t.Context(), testOwner))
 	b.login = must(user.NewLogin(t.Context(), &database.UserLogin{ID: signalid.MakeUserLoginID(aciOurs), RemoteName: "ours"}, nil))
 	b.tr.do(t, "login", func() {

@@ -43,9 +43,30 @@ const upstreamTranscript = "testdata/upstream.txt"
 type offVariant struct {
 	name   string
 	config string
-	// before runs before the script, middle after its first message has made the portal; what
-	// the bridge sends meanwhile does not count.
+	// before runs before the login, middle after the script's first message has made the
+	// portal; what the bridge sends meanwhile does not count.
 	before, middle func(t *testing.T, b *testBridge)
+	// answers: the bridge may answer Element's side of calls (elementSteps), so what it
+	// sends there is not compared.
+	answers bool
+}
+
+// elementSteps are the script's steps in which Element calls.
+var elementSteps = []string{"== our call button", "== our ring", "== our hangup", "== a legacy call"}
+
+// withoutElement is the transcript s without what was sent in the elementSteps.
+func withoutElement(s string) string {
+	var b strings.Builder
+	skip := false
+	for l := range strings.Lines(s) {
+		if strings.HasPrefix(l, "== ") {
+			skip = slices.Contains(elementSteps, strings.TrimSpace(l))
+		}
+		if !skip || strings.HasPrefix(l, "== ") {
+			b.WriteString(l)
+		}
+	}
+	return b.String()
 }
 
 var offVariants = []offVariant{{name: "default config"}}
@@ -63,32 +84,31 @@ func TestOffIsUpstream(t *testing.T) {
 				}
 				return
 			}
-			want, err := os.ReadFile(upstreamTranscript)
+			golden, err := os.ReadFile(upstreamTranscript)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != string(want) {
-				t.Errorf("not upstream's transcript:\n%s", diffLines(string(want), got))
+			want := string(golden)
+			if v.answers {
+				got, want = withoutElement(got), withoutElement(want)
+			}
+			if got != want {
+				t.Errorf("not upstream's transcript:\n%s", diffLines(want, got))
 			}
 		})
 	}
 }
 
 func offScript(t *testing.T, v offVariant) string {
-	b := newTestBridge(t, v.config)
-	do := func(name string, f func()) { t.Helper(); b.tr.do(t, name, f) }
-	aside := func(f func(*testing.T, *testBridge)) {
-		if f == nil {
-			return
+	b := newTestBridge(t, v.config, func(b *testBridge) {
+		if v.before != nil {
+			v.before(t, b)
 		}
-		b.tr.settle(t)
-		f(t, b)
-		b.tr.settle(t)
-	}
+	})
+	do := func(name string, f func()) { t.Helper(); b.tr.do(t, name, f) }
 	data := func(m *signalpb.DataMessage) *signalpb.Content {
 		return &signalpb.Content{Content: &signalpb.Content_DataMessage{DataMessage: m}}
 	}
-	aside(v.before)
 
 	var first, second uint64
 	do("a contact's first message makes the portal", func() { first = b.peer.text(t, "one") })
@@ -96,7 +116,11 @@ func offScript(t *testing.T, v offVariant) string {
 	if room == "" {
 		t.Fatal("no portal")
 	}
-	aside(v.middle)
+	if v.middle != nil {
+		b.tr.settle(t)
+		v.middle(t, b)
+		b.tr.settle(t)
+	}
 
 	do("a text", func() { second = b.peer.text(t, "two") })
 	do("an edit", func() {

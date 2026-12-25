@@ -22,7 +22,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -276,12 +275,13 @@ func TestNilSession(t *testing.T) {
 	}
 }
 
-// Until a user turns calls on, nothing is fetched from Signal or sent to it, and no offer
+// While a user's calls are off, nothing is fetched from Signal or sent to it, and no offer
 // is looked at. The relays are fetched once connected, then every 6 h; off stops that.
 func TestCallsOn(t *testing.T) {
 	opaque := offerOpaque(t)
 	synctest.Test(t, func(t *testing.T) {
 		e, c := newEnv(t), &fakeClient{}
+		e.calls("off")
 		looked, n := 0, uint64(0)
 		e.inbound = func(context.Context) (*portal.Room, error) { looked++; return nil, portal.ErrNoPortal }
 		s := e.attach(t, c)
@@ -297,7 +297,7 @@ func TestCallsOn(t *testing.T) {
 			}
 		}
 		time.Sleep(24 * time.Hour)
-		expect("never on", 0, 0, false)
+		expect("off since before", 0, 0, false)
 		if s.ep != nil {
 			t.Error("an endpoint before calls were turned on")
 		}
@@ -333,6 +333,42 @@ func TestCallsOn(t *testing.T) {
 	})
 }
 
+// Calls are on for users who never chose (SD73), each login of the bridge by itself: the relays are
+// fetched once it is connected, without a command, and its offers are looked at. A stored "off"
+// counts from the start.
+func TestCallsOnByDefault(t *testing.T) {
+	opaque := offerOpaque(t)
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		const third = id.UserID("@third:example.com")
+		e.hub.Command(t.Context(), third, []string{"off"})
+		looked := 0
+		e.inbound = func(context.Context) (*portal.Room, error) { looked++; return nil, portal.ErrNoPortal }
+		for i, l := range []struct {
+			login portal.LoginKey
+			owner id.UserID
+			on    bool
+		}{{loginA, owner, true}, {"login-b", "@other:example.com", true}, {"login-c", third, false}} {
+			c := &fakeClient{}
+			s := attach(e.hub, c, ourDev, ident(0x0a), Options{Login: l.login, Owner: l.owner,
+				Label: func(context.Context, uuid.UUID) string { return "Peer" }}, e.log)
+			defer s.Close()
+			synctest.Wait()
+			if c.fetches() != 0 {
+				t.Errorf("%s: relays fetched before the connection", l.login)
+			}
+			s.SetConnected(true)
+			synctest.Wait()
+			before := looked
+			s.Handle(callMsg(offer(uint64(i+1), opaque)))
+			if s.Connected() != l.on || (c.fetches() == 1) != l.on || (looked > before) != l.on || c.sends() != 0 {
+				t.Errorf("%s: connected %v, %d relay fetches, %d offers looked at, %d sends; want calls %v",
+					l.login, s.Connected(), c.fetches(), looked-before, c.sends(), l.on)
+			}
+		}
+	})
+}
+
 // Without relays no offer is looked at and no call placed; the fetch is tried again.
 func TestNoRelays(t *testing.T) {
 	opaque := offerOpaque(t)
@@ -340,7 +376,6 @@ func TestNoRelays(t *testing.T) {
 		e, c := newEnv(t), &fakeClient{relayErr: errors.New("rate limited")}
 		s := e.attach(t, c)
 		s.SetConnected(true)
-		e.calls("video")
 		synctest.Wait()
 		s.Handle(callMsg(offer(1, opaque)))
 		if s.Connected() || s.Bridged(1) || c.sends() != 0 {
@@ -380,7 +415,6 @@ func TestSlowDecision(t *testing.T) {
 				e.inbound = func(ctx context.Context) (*portal.Room, error) { return room, tc.block(ctx) }
 				s := e.attach(t, c)
 				s.SetConnected(true)
-				e.calls("video")
 				synctest.Wait()
 				// signalmeow hands over one message at a time: a text behind three offers.
 				start := time.Now()
@@ -411,7 +445,6 @@ func TestBridgedOffer(t *testing.T) {
 	e, c := newEnv(t), &fakeClient{}
 	s := e.attach(t, c)
 	s.SetConnected(true)
-	e.calls("video")
 	waitFor(t, "the relays", s.Connected)
 	s.Handle(callMsg(offer(7, offerOpaque(t))))
 	if !s.Bridged(7) || s.Bridged(8) {
@@ -452,7 +485,6 @@ func TestHandlePanic(t *testing.T) {
 		e, c := newEnv(t), &fakeClient{}
 		s := e.attach(t, c)
 		s.SetConnected(true)
-		e.calls("video")
 		synctest.Wait()
 		c.identity = func() (sig.IdentityKey, error) { panic("secret " + peerACI.String()) }
 		s.Handle(callMsg(offer(1, opaque)))
@@ -477,7 +509,6 @@ func TestGluePanic(t *testing.T) {
 	s := attach(e.hub, &fakeClient{}, ourDev, ident(0x0a), Options{Login: loginA, Owner: owner,
 		Label: func(context.Context, uuid.UUID) string { labels <- struct{}{}; panic("secret " + peerACI.String()) }}, e.log)
 	s.SetConnected(true)
-	e.calls("video")
 	waitFor(t, "the relays", s.Connected)
 	for id := range uint64(2) { // the second one finds the login free
 		s.Handle(callMsg(offer(id+1, opaque)))
@@ -509,7 +540,6 @@ func TestDialRefused(t *testing.T) {
 	e, c := newEnv(t), &fakeClient{}
 	s := e.attach(t, c)
 	s.SetConnected(true)
-	e.calls("video")
 	waitFor(t, "the relays", s.Connected)
 	no := false
 	for _, tc := range []struct {
@@ -537,7 +567,6 @@ func TestDialOffering(t *testing.T) {
 	e, c := newEnv(t), &fakeClient{}
 	s := e.attach(t, c)
 	s.SetConnected(true)
-	e.calls("video")
 	waitFor(t, "the relays", s.Connected)
 	var told string
 	c.onSend(func(_ context.Context, _ sig.Peer, m sig.Message) error {
@@ -574,7 +603,7 @@ func TestDialOffering(t *testing.T) {
 	}
 }
 
-// peerNet wires s to a real endpoint of the peer, over host candidates.
+// peerNet wires s, whose calls are still off, to a real endpoint of the peer, over host candidates.
 func peerNet(t *testing.T, s *Session, c *fakeClient, incoming func(*sig.Call)) *sig.Endpoint {
 	t.Helper()
 	s.cfg.RelayOnly = false // no TURN server here
@@ -601,6 +630,7 @@ func peerNet(t *testing.T, s *Session, c *fakeClient, incoming func(*sig.Call)) 
 // Our own devices learn of an answered call, in either direction, and of no other.
 func TestSyncAnswered(t *testing.T) {
 	e, c := newEnv(t), &fakeClient{}
+	e.calls("off")
 	s := e.attach(t, c)
 	accept := true
 	peer := peerNet(t, s, c, func(call *sig.Call) {
@@ -661,7 +691,6 @@ func TestCloseStuck(t *testing.T) {
 	defer close(stuck)
 	s := e.attach(t, c)
 	s.SetConnected(true)
-	e.calls("video")
 	waitFor(t, "the relays", s.Connected)
 	leg, err := s.Dial(t.Context(), peerACI.String(), false, func(string) {}, e.log)
 	if err != nil {
@@ -699,8 +728,5 @@ func TestRelaySummary(t *testing.T) {
 	got := relaySummary([]sig.ICEServer{{URLs: []string{"turn:a", "turns:b"}}, {URLs: []string{"turn:c", "odd"}}})
 	if want := "2 group(s): turn 2, turns 1, ? 1"; got != want {
 		t.Errorf("%q, want %q", got, want)
-	}
-	if reflect.DeepEqual(Network, portal.Network{}) || !Network.OptIn {
-		t.Error("Signal's calls are not opt-in")
 	}
 }

@@ -20,9 +20,9 @@ package connector
 // is signalcalls), which bridges 1:1 Signal voice and video calls into the DM portals.
 // Everything here is reached from the one-line hooks tagged "wa-rtc-bridge" in the upstream
 // files. With network.calls.enabled false the hub and every login's session are nil and the
-// hooks do nothing. With it true, a user's calls stay off until they send `calls voice` or
-// `calls video` (portal.Network.OptIn): until then nothing goes to Signal or to a room that
-// upstream would not send.
+// hooks do nothing. With it true, calls are on for every user until they send `calls off`; then
+// their messages and incoming calls are upstream's again. Either way a room gets nothing of ours
+// until there is a call.
 
 import (
 	"context"
@@ -67,7 +67,7 @@ const callsExampleConfig = `
 # Media always goes through Signal's relays, so contacts do not see this server's address.
 # false = upstream behaviour.
 calls:
-    # true only allows calls: they stay off for every user until that user sends "calls voice" or "calls video".
+    # true turns calls on for every user. Each one can change it with the commands "calls off", "calls voice" and "calls video".
     enabled: false
 ` + portal.ExampleRingRecipient
 

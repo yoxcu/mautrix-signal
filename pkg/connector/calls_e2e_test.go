@@ -38,6 +38,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/livekit/protocol/auth"
 	lksdk "github.com/livekit/server-sdk-go/v2"
 	"github.com/pion/turn/v5"
@@ -59,10 +60,11 @@ import (
 
 func init() {
 	// The other half of "calls used, off again": a call that was answered and connected.
-	offVariants = append(offVariants, offVariant{name: "a whole call, off again", config: callsEnabled,
-		middle: func(t *testing.T, b *testBridge) {
+	offVariants = append(offVariants, offVariant{name: "a whole call, off again", config: callsEnabled, answers: true,
+		before: stored("off"), middle: func(t *testing.T, b *testBridge) {
 			b.media(t)
 			b.calls(t, "video")
+			b.contact(t, aciPeer, func(r *types.Recipient) { r.Whitelisted = ptr.Ptr(true) })
 			c := b.answered(t, b.portalRoom(t, aciPeer), b.peer.app(t), true)
 			c.Hangup("done")
 			b.eventually(t, "the end notice", func() bool { return len(b.notices(b.portalRoom(t, aciPeer))) > 0 })
@@ -266,10 +268,9 @@ func (b *testBridge) noUpstreamNotices(t testing.TB, room id.RoomID) {
 }
 
 func TestE2EIncoming(t *testing.T) {
-	b := newTestBridge(t, callsEnabled)
-	b.media(t)
+	b := newTestBridge(t, callsEnabled, func(b *testBridge) { b.media(t) })
 	room := b.portalWith(t, b.peer)
-	b.calls(t, "video")
+	b.callsOn(t)
 	c := b.answered(t, room, b.peer.app(t), true)
 	if ring := b.hs.events(room, ringType)[0]; ring.Sender != testGhost(aciPeer) || !strings.Contains(string(ring.Content.VeryRaw), string(testOwner)) {
 		t.Errorf("%s rings: %s", ring.Sender, ring.Content.VeryRaw)
@@ -310,10 +311,9 @@ func (b *testBridge) bodies(room id.RoomID, user id.UserID) (bodies []string) {
 }
 
 func TestE2EOutgoing(t *testing.T) {
-	b := newTestBridge(t, callsEnabled)
-	b.media(t)
+	b := newTestBridge(t, callsEnabled, func(b *testBridge) { b.media(t) })
 	room := b.portalWith(t, b.peer)
-	b.calls(t, "video")
+	b.callsOn(t)
 	contact := b.peer.app(t)
 
 	t.Run("answered", func(t *testing.T) {
@@ -371,10 +371,9 @@ func TestE2EOutgoing(t *testing.T) {
 // Calls to a contact that Signal would not put through are refused before anything is sent,
 // with the reason in the room.
 func TestE2EOutgoingRefused(t *testing.T) {
-	b := newTestBridge(t, callsEnabled)
-	b.media(t)
+	b := newTestBridge(t, callsEnabled, func(b *testBridge) { b.media(t) })
 	room := b.portalWith(t, b.peer)
-	b.calls(t, "video")
+	b.callsOn(t)
 	for _, tc := range []struct {
 		change func(*types.Recipient)
 		want   string
@@ -408,10 +407,9 @@ func TestE2EOutgoingRefused(t *testing.T) {
 
 // Logged out, or gone from Signal, in a connected call.
 func TestE2ELoggedOut(t *testing.T) {
-	b := newTestBridge(t, callsEnabled)
-	b.media(t)
+	b := newTestBridge(t, callsEnabled, func(b *testBridge) { b.media(t) })
 	room := b.portalWith(t, b.peer)
-	b.calls(t, "video")
+	b.callsOn(t)
 	c := b.answered(t, room, b.peer.app(t), false)
 	n := len(b.notices(room))
 	if err := b.client().Client.ClearKeysAndDisconnect(t.Context()); err != nil {
@@ -425,9 +423,9 @@ func TestE2ELoggedOut(t *testing.T) {
 // Two logins on one bridge call each other. The callee has calls off, so their bridge is
 // upstream's, though the bridge knows the call from the caller's side.
 func TestE2ETwoLogins(t *testing.T) {
-	b := newTestBridge(t, callsEnabled)
-	b.media(t)
+	b := newTestBridge(t, callsEnabled, func(b *testBridge) { b.media(t) })
 	const alice = id.UserID("@alice:example.com")
+	b.DB.KV.Set(t.Context(), database.Key("signal_rtc_calls_setting:"+string(alice)), "off")
 	b.Config.Permissions[string(alice)] = &bridgeconfig.PermissionLevelUser
 	b.signal.account(t, b.conn.Store, aciStranger, 2, b.stranger.Store.ACIIdentityKeyPair)
 	user := must(b.GetUserByMXID(t.Context(), alice))
@@ -437,7 +435,7 @@ func TestE2ETwoLogins(t *testing.T) {
 	b.eventually(t, "alice's connection", func() bool { return callee.Client.IsConnected() })
 
 	room := b.portalWith(t, b.stranger) // ours with alice
-	b.calls(t, "video")
+	b.callsOn(t)
 	b.button(room)
 	var calleeRoom id.RoomID
 	in := func() (int, int) {
@@ -477,6 +475,8 @@ func TestE2ETwoLogins(t *testing.T) {
 	}
 	b.eventually(t, "alice's portal", func() bool { return theirRoom() != "" })
 	b.tr.settle(t)
+	must(callee.Client.Store.RecipientStore.LoadAndUpdateRecipient(t.Context(), aciPeer, uuid.Nil,
+		func(r *types.Recipient) (bool, error) { r.Whitelisted = ptr.Ptr(true); return true, nil })) // or they could not ring (SD88)
 	d := must(contact.Dial(context.Background(), sig.Peer{ACI: aciStranger.String()}, false, nil))
 	defer d.Hangup("done")
 	b.eventually(t, "alice's own call at the same time", func() bool { return len(b.hs.events(theirRoom(), ringType)) > 0 })
