@@ -467,8 +467,10 @@ func TestCallResolver(t *testing.T) {
 	add("!self:example.com", signalid.MakeDMPortalID(libsignalgo.NewACIServiceID(aciOurs)), b.login.ID, database.RoomTypeDM, signalid.MakeUserID(aciOurs))
 	add("!pni:example.com", signalid.MakeDMPortalID(pni), b.login.ID, database.RoomTypeDM, signalid.MakeUserID(pni.UUID))
 	add("!group:example.com", signalid.MakeGroupPortalID("Z3JvdXBncm91cGdyb3VwZ3JvdXBncm91cGdyb3VwMTI="), "", database.RoomTypeDefault, "")
+	// With split_portals a group's portal has a receiver, too.
+	add("!split:example.com", signalid.MakeGroupPortalID("Z3JvdXBncm91cGdyb3VwZ3JvdXBncm91cGdyb3VwMTI="), b.login.ID, database.RoomTypeDefault, "")
 	add("!foreign:example.com", signalid.MakeDMPortalID(libsignalgo.NewACIServiceID(aciStranger)), "not-loaded", database.RoomTypeDM, signalid.MakeUserID(aciStranger))
-	for _, room := range []id.RoomID{"!self:example.com", "!pni:example.com", "!group:example.com", "!foreign:example.com", "!other:example.com"} {
+	for _, room := range []id.RoomID{"!self:example.com", "!pni:example.com", "!group:example.com", "!split:example.com", "!foreign:example.com", "!other:example.com"} {
 		if got, key, err := r.Outbound(ctx, room, testOwner); got != nil || key != "" || err != nil {
 			t.Errorf("%s: %+v, %q, %v", room, got, key, err)
 		}
@@ -484,7 +486,9 @@ func TestCallResolver(t *testing.T) {
 // In a push-only run neither a login nor a Matrix event reaches the hub.
 func TestBackground(t *testing.T) {
 	b := newTestBridge(t, callsEnabled)
+	b.relays()
 	room := b.portalWith(t, b.peer)
+	b.calls(t, "video")
 	b.Background = true
 	defer func() { b.Background = false }()
 	login := &bridgev2.UserLogin{UserLogin: b.login.UserLogin, Bridge: b.Bridge, Log: zerolog.Nop()}
@@ -494,10 +498,9 @@ func TestBackground(t *testing.T) {
 	if login.Client.(*SignalClient).calls != nil {
 		t.Error("a session in a push-only run")
 	}
-	before := strings.Count(b.log.String(), "call membership")
 	b.button(room)
 	b.tr.settle(t)
-	if strings.Count(b.log.String(), "call membership") != before {
+	if strings.Contains(b.log.String(), "outbound trigger") {
 		t.Error("a Matrix event reached the hub in a push-only run")
 	}
 }

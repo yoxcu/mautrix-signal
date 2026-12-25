@@ -255,7 +255,7 @@ func (callResolver) Member(context.Context, portal.LoginKey, id.RoomID, string) 
 // room is p as a callable DM portal of ul, or nil: no portal, no Matrix room, not a DM, the
 // Note to Self, or a contact known only by phone number (a PNI), who has no ghost.
 func (r callResolver) room(p *bridgev2.Portal, ul *bridgev2.UserLogin) (*portal.Room, error) {
-	if p == nil || p.MXID == "" || p.RoomType != database.RoomTypeDM || p.OtherUserID == "" {
+	if p == nil || p.MXID == "" || p.RoomType != database.RoomTypeDM {
 		return nil, nil
 	}
 	peer, _, err := signalid.ParsePortalID(p.ID)
@@ -265,7 +265,7 @@ func (r callResolver) room(p *bridgev2.Portal, ul *bridgev2.UserLogin) (*portal.
 	if peer.Type != libsignalgo.ServiceIDTypeACI || signalid.MakeUserLoginID(peer.UUID) == ul.ID {
 		return nil, nil
 	}
-	return &portal.Room{ID: p.MXID, Ghost: r.mc.FormatGhostMXID(p.OtherUserID), Owner: ul.UserMXID, Peer: peer.UUID.String()}, nil
+	return &portal.Room{ID: p.MXID, Ghost: r.mc.FormatGhostMXID(signalid.MakeUserID(peer.UUID)), Owner: ul.UserMXID, Peer: peer.UUID.String()}, nil
 }
 
 // kvAdapter is bridgev2's kv_store as the hub's KV.

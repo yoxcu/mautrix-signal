@@ -318,8 +318,17 @@ func TestCallsOn(t *testing.T) {
 		expect("off again", 2, 4, false)
 		time.Sleep(24 * time.Hour)
 		expect("off for a day", 2, 4, false)
+		// The relays of the day before have expired: none until there are new ones.
+		c.mu.Lock()
+		c.relayErr = errors.New("rate limited")
+		c.mu.Unlock()
 		e.calls("video")
-		expect("on again", 3, 5, true)
+		expect("on again, no relays yet", 3, 4, false)
+		c.mu.Lock()
+		c.relayErr = nil
+		c.mu.Unlock()
+		time.Sleep(time.Minute)
+		expect("on again", 4, 5, true)
 	})
 }
 

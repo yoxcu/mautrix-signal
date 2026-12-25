@@ -169,7 +169,7 @@ func (s *Session) SetCallsOn(l *portal.Login, on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case s.ctx.Err() != nil || on == (s.off != nil):
+	case on == (s.off != nil):
 		return
 	case !on:
 		s.off()
