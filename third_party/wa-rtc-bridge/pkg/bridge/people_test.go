@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -49,17 +50,29 @@ type crowdPerson struct {
 	c     *crowd
 	name  string
 	voice *media.Mixer
+	cam   media.VideoSwitch // where SendVideoTo's frames go
+	asked atomic.Int32      // RequestKeyframe calls
 }
 
-func (p *crowdPerson) ID() string         { return p.name }
-func (p *crowdPerson) Take() media.Source { p.c.add(p.name + " take"); return p.voice }
-func (p *crowdPerson) Return()            { p.c.add(p.name + " return") }
+func (p *crowdPerson) SendVideoTo(sink media.VideoSink) { p.cam.Set(sink) }
+func (p *crowdPerson) RequestKeyframe()                 { p.asked.Add(1) }
+func (p *crowdPerson) ID() string                       { return p.name }
+func (p *crowdPerson) Take() media.Source               { p.c.add(p.name + " take"); return p.voice }
+func (p *crowdPerson) Return()                          { p.c.add(p.name + " return") }
 
 // crowdCall is a tile's MatrixCall.
 type crowdCall struct {
 	*fakeCall
-	c    *crowd
-	name string
+	c     *crowd
+	name  string
+	video VideoMode // PersonJoin's
+	cam   tileCam
+	ask   func() // VideoIn's
+}
+
+func (l *crowdCall) VideoIn(requestKeyframe func()) media.VideoSink {
+	l.ask = requestKeyframe
+	return &l.cam
 }
 
 // ghostOf is the user name's tile joins as.
@@ -136,7 +149,7 @@ func (c *crowd) leave(who *crowdPerson) {
 	synctest.Wait()
 }
 
-func (c *crowd) join(ctx context.Context, name string) (MatrixCall, func(), error) {
+func (c *crowd) join(ctx context.Context, name string, video VideoMode) (MatrixCall, func(), error) {
 	c.add(name + " join")
 	c.mu.Lock()
 	c.joins[name] = append(c.joins[name], time.Now())
@@ -150,7 +163,7 @@ func (c *crowd) join(ctx context.Context, name string) (MatrixCall, func(), erro
 			return nil, nil, err
 		}
 	}
-	call := &crowdCall{fakeCall: newFakeCall(), c: c, name: name}
+	call := &crowdCall{fakeCall: newFakeCall(), c: c, name: name, video: video}
 	if !c.unbound {
 		close(call.bound)
 	}
@@ -693,8 +706,8 @@ func (c *crowdTarget) RoomMember(user id.UserID, joined bool) {
 
 func (c *crowdTarget) ShowPeople(p People) { c.shown = append(c.shown, p) }
 
-// Connect shows a leg's people on a PeopleTarget, and nothing for a leg without any (a DM
-// portal's call) or that is no PeopleSource (Signal). A room that cannot join as people
+// connectPeople shows a leg's people on a PeopleTarget, and nothing for a leg without any (a
+// DM portal's call) or that is no PeopleSource (Signal). A room that cannot join as people
 // never asks who they are.
 func TestConnectPeople(t *testing.T) {
 	c := newCrowd()
@@ -708,17 +721,56 @@ func TestConnectPeople(t *testing.T) {
 		{"no source", newFakeWA(), nil},
 	} {
 		target := &crowdTarget{fakeCall: newFakeCall()}
-		Connect(tc.leg, target)
+		connectPeople(tc.leg, target)
 		if !slices.Equal(target.shown, tc.want) {
 			t.Errorf("%s: shown %v", tc.name, target.shown)
 		}
 	}
-	Connect(crowdWA{newFakeWA(), c}, newFakeCall()) // no target
+	connectPeople(crowdWA{newFakeWA(), c}, newFakeCall()) // no target
 	bot, _, _ := newTestCall(t, nil, nil)
-	Connect(crowdWA{newFakeWA(), c}, bot)
+	connectPeople(crowdWA{newFakeWA(), c}, bot)
 	bot.Hangup("over")
 	if bot.tiles != nil || c.asked != 0 {
 		t.Error("a room without WithPeople shows people")
+	}
+}
+
+// The far side's people are shown at the answer, once, in both directions (D76): a group
+// call that rings here has people in it already, and one we placed has a leg before anyone
+// accepts.
+func TestPeopleShownAtTheAnswer(t *testing.T) {
+	for _, inbound := range []bool{true, false} {
+		t.Run(fmt.Sprintf("inbound=%v", inbound), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				leg, target := crowdWA{newFakeWA(), newCrowd()}, &crowdTarget{fakeCall: newFakeCall()}
+				room := &fakeRoom{as: target}
+				events, out := make(chan *event.Event, 8), make(chan Outcome, 1)
+				if inbound {
+					go func() { out <- RunInbound(t.Context(), leg, room, events, options()) }()
+				} else {
+					dial := func(context.Context, bool) (OutboundLeg, error) { return leg, nil }
+					go func() { out <- RunOutbound(t.Context(), dial, room, events, options()) }()
+					events <- joined(alice, key1)
+				}
+				synctest.Wait()
+				if len(target.shown) != 0 {
+					t.Error("people shown while it rings")
+				}
+				if inbound {
+					events <- joined(alice, key1)
+				} else {
+					close(leg.accepted)
+				}
+				synctest.Wait()
+				if len(target.shown) != 1 {
+					t.Errorf("people shown %d times at the answer", len(target.shown))
+				}
+				leg.end("over")
+				if o := <-out; o.Result != Answered || len(target.shown) != 1 {
+					t.Errorf("%s, people shown %d times", o.Result, len(target.shown))
+				}
+			})
+		})
 	}
 }
 
@@ -780,7 +832,7 @@ func TestWithPeople(t *testing.T) {
 	}
 	cli.DeviceID, cli.Log = "BOT", zerolog.Nop()
 	m := OpenMatrix(cli, "!room:hs", &http.Client{}, zerolog.Nop())
-	with := m.WithCallers(func(u id.UserID) bool { return u == alice }).WithPeople(newCrowd().join)
+	with := m.WithCallers(func(u id.UserID) bool { return u == alice }).WithPeople(newCrowd().join, VideoCall)
 	if m.person != nil || with.callers == nil {
 		t.Error("WithPeople changed its receiver or lost the callers")
 	}
@@ -792,8 +844,9 @@ func TestWithPeople(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c := call.(*matrixCall); (c.person != nil) != tc.want || (c.callers != nil) != tc.want {
-			t.Errorf("want %v: person %v callers %v", tc.want, c.person != nil, c.callers != nil)
+		if c := call.(*matrixCall); (c.person != nil) != tc.want || (c.callers != nil) != tc.want ||
+			(c.personVideo == VideoCall) != tc.want {
+			t.Errorf("want %v: person %v with %v, callers %v", tc.want, c.person != nil, c.personVideo, c.callers != nil)
 		}
 		own := call.(*matrixCall).own
 		own.hide()
@@ -814,8 +867,8 @@ func TestWithPeople(t *testing.T) {
 // The call over line has the tiles' totals, and none of their fields for a call without
 // tiles.
 func TestCallOverTiles(t *testing.T) {
-	keys := []string{"tiles_opened", "tiles_most", "tiles_failed", "tiles_lost", "tiles_no_ghost", "tiles_own_hides"}
-	for _, stats := range []TileStats{{}, {Opened: 6, Most: 5, Failed: 4, Lost: 3, NoGhost: 2}} {
+	keys := []string{"tiles_cameras", "tiles_cameras_waited", "tiles_opened", "tiles_most", "tiles_failed", "tiles_lost", "tiles_no_ghost", "tiles_own_hides"}
+	for _, stats := range []TileStats{{}, {Cameras: 8, Waited: 7, Opened: 6, Most: 5, Failed: 4, Lost: 3, NoGhost: 2}} {
 		o, logs := logged()
 		r := newRun()
 		r.call.stats.Tiles, r.call.stats.Hides = stats, 1
@@ -833,14 +886,14 @@ func TestCallOverTiles(t *testing.T) {
 				if ok {
 					t.Errorf("%s without tiles: %v", key, line)
 				}
-			} else if v != float64(6-i) {
+			} else if v != float64(8-i) {
 				t.Errorf("%s = %v", key, v)
 			}
 		}
 	}
-	s := TileStats{Opened: 1, Most: 3, Failed: 1, Lost: 1, NoGhost: 1}
-	s.Add(TileStats{Opened: 2, Most: 2, Failed: 3, Lost: 4, NoGhost: 5})
-	if s != (TileStats{Opened: 3, Most: 3, Failed: 4, Lost: 5, NoGhost: 6}) {
+	s := TileStats{Opened: 1, Most: 3, Failed: 1, Lost: 1, NoGhost: 1, Cameras: 6, Waited: 1}
+	s.Add(TileStats{Opened: 2, Most: 2, Failed: 3, Lost: 4, NoGhost: 5, Cameras: 2, Waited: 6})
+	if s != (TileStats{Opened: 3, Most: 3, Failed: 4, Lost: 5, NoGhost: 6, Cameras: 6, Waited: 7}) {
 		t.Errorf("sum %+v", s)
 	}
 }

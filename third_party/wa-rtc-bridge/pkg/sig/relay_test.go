@@ -99,6 +99,8 @@ func TestRelayOnlyLateCaller(t *testing.T) {
 	}
 	within(t, c.Connected(), 8*time.Second, "callee connected")
 	within(t, c.Accepted(), time.Second, "Accepted")
+	// pion reports the pair on another goroutine than the connection: it may come later.
+	waitFor(t, "the selected pair", func() bool { return c.Info().Local != "" })
 	if i := c.Info(); !strings.HasPrefix(i.Local, "relay ") {
 		t.Fatalf("selected %q, %q", i.Local, i.Remote)
 	}

@@ -87,12 +87,20 @@ func (h *Hub) onCallMember(ctx context.Context, evt *event.Event) {
 	old, known := keys[key]
 	// An event older than the newest seen for its key (a replay) changes nothing.
 	stale := known && evt.Timestamp < old.ts
-	if !stale {
-		keys[key] = seenMember{active: isActive, ts: evt.Timestamp, sender: evt.Sender, at: now}
-	}
-	h.forward(evt)
 	rs := h.rooms[evt.RoomID]
 	inCall := rs != nil && rs.call != nil
+	if !stale {
+		m := seenMember{active: isActive, ts: evt.Timestamp, sender: evt.Sender, at: now}
+		switch {
+		case isActive:
+		case known && !old.active:
+			m.left = old.left
+		case !inCall:
+			m.left = now
+		}
+		keys[key] = m
+	}
+	h.forward(evt)
 	h.mu.Unlock()
 
 	if !isActive || evt.Sender == h.d.Bot {
@@ -153,7 +161,7 @@ func (h *Hub) onCallMember(ctx context.Context, evt *event.Event) {
 // would refuse. Without group calls nothing, as before M8.
 func (h *Hub) groupMember(ctx context.Context, room Room, s callSetting, settingErr error, log zerolog.Logger) {
 	h.mu.Lock()
-	late := time.Now().Before(h.late[room.ID])
+	late := h.late[room.ID].open(time.Now())
 	h.mu.Unlock()
 	var n notice
 	switch {
@@ -180,9 +188,10 @@ func (n Network) noticeGroupHint(prefix string) notice {
 }
 
 // noticeGroupCallEnded is noticeCallEnded in a group portal: your late answer put you in
-// the room's Element call, where the call button does not call (D49).
+// the room's Element call, where the call button does not call (D49). It does not say that
+// the call ended: one that others started may go on without you (D76).
 func (n Network) noticeGroupCallEnded(prefix string) notice {
-	return notice{n.noticeCallEnded().kind, "The " + n.Name + " call has already ended. " + n.groupCallHow(prefix)}
+	return notice{n.noticeCallEnded().kind, "This " + n.Name + " call no longer rings here. " + n.groupCallHow(prefix)}
 }
 
 // onNotification fills in a pending decline: the ring notification from the room's

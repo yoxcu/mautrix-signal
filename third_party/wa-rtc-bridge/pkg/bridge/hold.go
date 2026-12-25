@@ -112,22 +112,28 @@ func (r *callState) recheck(events <-chan *event.Event, over bool) {
 	if !r.held() {
 		return
 	}
-	for waiting := true; waiting; {
-		select {
-		case evt, ok := <-events:
-			if waiting = ok; ok {
-				r.event(evt, time.Now())
-			}
-		default:
-			waiting = false
-		}
-	}
+	r.catchUp(events)
 	switch {
 	case !r.held():
 	case over:
 		r.end(Answered, fmt.Sprintf("connection lost: nobody came back to the Matrix call within %s", r.o.Hold), nil)
 	default:
 		r.nobodyLeft(time.Now())
+	}
+}
+
+// catchUp handles the events that already wait.
+func (r *callState) catchUp(events <-chan *event.Event) {
+	for {
+		select {
+		case evt, ok := <-events:
+			if !ok {
+				return
+			}
+			r.event(evt, time.Now())
+		default:
+			return
+		}
 	}
 }
 

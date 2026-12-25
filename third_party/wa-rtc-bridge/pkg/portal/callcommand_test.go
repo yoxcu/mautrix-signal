@@ -104,6 +104,16 @@ func TestCallCommand(t *testing.T) {
 	}
 }
 
+// A network without group calls has no `call video`: its help names no argument.
+func TestCallCommandVideoWithoutGroups(t *testing.T) {
+	e := newEnvOn(t, sigNet, Config{GroupCalls: GroupCalls{Video: true}})
+	e.attach()
+	if got := e.call(roomA, owner, "video"); got != sigNet.replyUsage(e.h.d.CommandPrefix).text {
+		t.Errorf("reply %q", got)
+	}
+	e.noDial(t)
+}
+
 // An owner's membership already in the portal's call is the answer: no ring, the dial
 // at once (M4's first-joiner rule, D42 "What dials").
 func TestCallCommandSomeoneInCall(t *testing.T) {
@@ -175,7 +185,10 @@ func TestCallCommandRefused(t *testing.T) {
 		args              []string
 		setup             func(e *env)
 	}{
-		{name: "an argument", kind: "usage", reply: "Usage: `!wa call`", args: []string{"video"}},
+		{name: "an argument", kind: "usage", reply: "Usage: `!wa call [video]`", args: []string{"voice"}},
+		{name: "two arguments", kind: "usage", reply: "Usage: `!wa call [video]`", args: []string{"video", "now"}},
+		{name: "a video call to a contact", kind: "video_no_group", reply: "`!wa call video` works only in a WhatsApp " +
+			"group's room. For a video call to this contact, use the video call button.", args: []string{"video"}},
 		{name: "not a portal", kind: "not_portal", reply: "`!wa call` works only in a WhatsApp chat's room (a contact's or a group's)",
 			room: roomX},
 		{name: "lookup failed", kind: "not_portal", reply: "`!wa call` works only in a WhatsApp chat's room (a contact's or a group's)",
@@ -183,7 +196,7 @@ func TestCallCommandRefused(t *testing.T) {
 		{name: "not the owner", kind: "not_owner", reply: replyNotOwner.text, sender: carol},
 		{name: "late answer", kind: "call_ended", reply: noticeCallEnded.text, setup: func(e *env) {
 			e.h.mu.Lock()
-			e.h.late[roomA] = time.Now().Add(time.Minute)
+			e.h.late[roomA] = lateJoin{until: time.Now().Add(time.Minute)}
 			e.h.mu.Unlock()
 		}},
 		{name: "setting unreadable", kind: "setting_unreadable", reply: noticeSettingUnreadable.text,

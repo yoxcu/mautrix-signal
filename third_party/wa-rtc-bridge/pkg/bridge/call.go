@@ -131,6 +131,11 @@ type CallOptions struct {
 	// NoStartNotice skips the start notice (in a portal the ring and the call tile are
 	// the start, m5-plan §1.5).
 	NoStartNotice bool
+	// RingFirst (inbound only): only a join after our ring went out is the answer. Whoever
+	// is in the Matrix call before that ends the incoming call as NotRung: a client that
+	// never left the room's call, or rejoined by itself, must not open its microphone to
+	// the caller (D76). So does a ring that failed: nothing could answer the call then.
+	RingFirst bool
 	// NoRing (outbound only) never rings the room: the call was started by a member's
 	// own call.member, so nobody in the call at the join means they already left, which
 	// ends the call as caller gone with nothing dialled.
@@ -190,7 +195,7 @@ const (
 	// Missed: the called side did not answer (inbound: nobody joined within the ring
 	// timeout, WhatsApp left ringing; outbound: no accept within the dial timeout, or
 	// WhatsApp ended the call unanswered).
-	Missed Result = "missed"
+	Missed Result = "missed" // also NotRung
 	// CallerGone: the calling side gave up before the answer (inbound: the WhatsApp
 	// caller hung up, or your own WhatsApp answered it elsewhere, AnsweredElsewhere;
 	// outbound: nobody joined, the ring was declined or the last human left while
@@ -221,7 +226,8 @@ type Outcome struct {
 	// membership, if the call ended before anyone came back, whatever ended it (hold.go):
 	// their client may still rejoin by itself.
 	Lost time.Time
-	// Err is set for Failed, and for an inbound Declined when sending the reject failed.
+	// Err is set for Failed, for an inbound Declined when sending the reject failed, and for
+	// a Missed that did not ring (NotRung).
 	Err error
 	// RingErr is why no ring was sent when one was due (nobody was in the call at
 	// join): ringing failed, or there was nobody else in the room to ring.
@@ -425,7 +431,8 @@ func (r *callState) over() {
 		Int("rejoins", t.rejoins)
 	if p := t.tiles; p != (TileStats{}) {
 		e.Int("tiles_opened", p.Opened).Int("tiles_most", p.Most).Int("tiles_failed", p.Failed).
-			Int("tiles_lost", p.Lost).Int("tiles_no_ghost", p.NoGhost).Int("tiles_own_hides", t.hides)
+			Int("tiles_lost", p.Lost).Int("tiles_no_ghost", p.NoGhost).Int("tiles_own_hides", t.hides).
+			Int("tiles_cameras", p.Cameras).Int("tiles_cameras_waited", p.Waited)
 	}
 	v := t.video
 	e.Bool("lk_camera_published", v.lkPublished).Bool("lk_camera_bound", v.lkBound)
@@ -490,9 +497,13 @@ func (r *callState) join() bool {
 
 // setupFailed decides the result of a failed JoinCall or ConnectMedia.
 func (r *callState) setupFailed(err error) {
-	if r.ctx.Err() != nil {
+	var why NotRung
+	switch {
+	case r.ctx.Err() != nil:
 		r.end(Interrupted, "interrupted", nil)
-	} else {
+	case errors.As(err, &why):
+		r.end(Missed, why.Error(), why)
+	default:
 		r.fail(fmt.Errorf("joining the Matrix call: %w", logid.MaskError(err)))
 	}
 }
@@ -523,10 +534,12 @@ func (r *callState) notHuman(user id.UserID) bool {
 // then hands such a human to the direction's firstJoin. Ringing first saves the
 // seconds LiveKit takes (cold: ~4 s on morty); a human who joins meanwhile waits in
 // events until the media is up. It reports whether the call goes on.
-func (r *callState) start() bool {
+func (r *callState) start(events <-chan *event.Event) bool {
 	n := r.inCall()
 	if n == 0 {
-		r.ring()
+		if r.ring(events); r.out.Result != "" {
+			return false
+		}
 	} else {
 		r.log.Info().Int("members", n).Msg("someone is already in the call: not ringing")
 	}
@@ -540,21 +553,29 @@ func (r *callState) start() bool {
 	return r.out.Result == ""
 }
 
-// ring rings the room and starts the ring timeout.
-func (r *callState) ring() {
+// ring rings the room and starts the ring timeout. With RingFirst it decides the result if
+// there is no ring, or if someone joined while its request was under way.
+func (r *callState) ring(events <-chan *event.Event) {
 	notification, err := r.call.Ring(r.ctx, r.o.RingTimeout)
 	err = logid.MaskError(err)
 	switch {
 	case err != nil:
-		r.log.Warn().Err(err).Msg("ringing the room failed; waiting for a joiner until the ring timeout")
+		r.log.Warn().Err(err).Msg("ringing the room failed")
 		if r.ctx.Err() == nil { // not a shutdown
 			r.out.RingErr = fmt.Errorf("ringing the room: %w", err)
 		}
 	case notification == "":
 		r.out.RingErr = errors.New("nobody else in the room to ring")
 	default:
-		r.notification, r.out.Rang = notification, time.Now()
+		r.notification = notification
+		if r.o.RingFirst {
+			r.catchUp(events) // a join among them is no answer: firstJoin sees no Rang yet
+		}
+		r.out.Rang = time.Now()
 		r.log.Info().Stringer("event_id", notification).Msg("rang the room")
+	}
+	if r.o.RingFirst && notification == "" {
+		r.setupFailed(RingFailed)
 	}
 	r.waitC = time.After(r.o.RingTimeout)
 }
@@ -567,8 +588,11 @@ func (r *callState) answer(now time.Time) {
 	r.presence(now) // lost while it rang?
 }
 
-// bridged tells OnAnswered that the legs are connected. Each direction connects once.
+// bridged runs once, when the call is answered and its legs are connected: the far side's
+// people get their tiles (not while it rings, whoever is in it already), and OnAnswered is
+// told.
 func (r *callState) bridged() {
+	connectPeople(r.far, r.call)
 	if r.o.OnAnswered != nil {
 		r.o.OnAnswered()
 	}

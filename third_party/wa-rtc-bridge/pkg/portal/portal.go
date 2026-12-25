@@ -3,10 +3,10 @@
 // MatrixRTC events and the bot command `call` (m7-plan D42) into bridge.RunInbound and
 // bridge.RunOutbound calls, with the contact's ghost as the call identity and the bridge
 // bot for refusals and the Element Call ring-recipient workaround. In a group portal
-// (m8-plan D43-D65) only `call` starts a call: a voice call to the group, with
-// the bot as the call identity, for the Matrix users the config names; each
-// person in it whose ghost is in the room also joins, as that ghost (m8b-plan). It imports
-// no network's code (SD72: pkg/waportal is WhatsApp's half) and not
+// (m8-plan D43-D65) only `call` starts a call to the group, and one that someone else starts
+// there rings (D76): with the bot as the call identity, for the Matrix users the config
+// names; each person in it whose ghost is in the room also joins, as that ghost (m8b-plan).
+// It imports no network's code (SD72: pkg/waportal is WhatsApp's half) and not
 // bridgev2: the fork's glue reaches bridgev2 through a Resolver and a KV store, converts
 // the login ID to a LoginKey and registers the commands.
 package portal
@@ -142,13 +142,14 @@ var (
 	}()
 )
 
-// ErrNoPortal is Resolver.Inbound's error for a caller without a DM portal: the offer is
+// ErrNoPortal is Resolver.Inbound's error for a chat without a portal: the offer is
 // not bridged and the bridge posts its own notice, which creates the portal.
-var ErrNoPortal = errors.New("no DM portal for this chat")
+var ErrNoPortal = errors.New("no portal for this chat")
 
-// ErrSharedPortal and ErrNoLogin are Resolver.Outbound's refusals of a group portal for
-// sender: another Matrix user has a login in it, or it has a relay (m8-plan D47); sender
-// has no login in it (D60). The hub takes them as refusals, not as lookup failures.
+// ErrSharedPortal and ErrNoLogin are the Resolver's refusals of a group portal for
+// a Matrix user (Outbound's sender, the user of Inbound's login): another one has a login in
+// it, or it has a relay (m8-plan D47); they have no login in it (D60). The hub takes them as
+// refusals, not as lookup failures.
 var (
 	ErrSharedPortal = errors.New("group portal shared with other Matrix users")
 	ErrNoLogin      = errors.New("no login of the sender in this group portal")
@@ -157,7 +158,9 @@ var (
 // Resolver finds the portals and their ghosts; the fork's glue implements it with bridgev2
 // and the bridge's helpers. All are bridgev2's reads.
 type Resolver interface {
-	// Inbound is the DM portal of login's chat with peer (an Offer's caller), or ErrNoPortal.
+	// Inbound is the portal of login's chat with peer (an Offer's): the DM portal with the
+	// caller, or a group call's group portal, refused as Outbound's. Never nil without an
+	// error: ErrNoPortal.
 	Inbound(ctx context.Context, login LoginKey, peer string) (*Room, error)
 	// Outbound is the DM or group portal with the Matrix room ID room and its login, or
 	// a nil Room if room is neither. A DM portal's login is its own, and sender is only
@@ -194,13 +197,22 @@ func (h *Hub) identity(r Room) (id.UserID, id.DeviceID) {
 	return r.Ghost, h.net.GhostDevice
 }
 
-// videoLimit is the VideoMode of a call in r that the owner's setting allows as m:
-// group calls are voice calls (m8-plan D48).
-func (r Room) videoLimit(m bridge.VideoMode) bridge.VideoMode {
-	if r.Group {
-		return bridge.VideoNone
+// videoModes are the VideoModes of a call in room, in either direction, that the owner's
+// setting allows as m. A group call is a video call or has no video of yours (m8-plan D48,
+// m8b-plan 4.1); the members' cameras are on their own tiles, whose mode is people, if
+// GroupCalls.Video allows them. In a DM portal nobody has a tile.
+func (h *Hub) videoModes(room Room, m bridge.VideoMode) (yours, people bridge.VideoMode) {
+	yours, people = bridge.VideoNone, bridge.VideoNone
+	if !room.Group {
+		return m, people
 	}
-	return m
+	if h.cfg.GroupCalls.Video {
+		people = m
+	}
+	if m == bridge.VideoCall {
+		yours = m
+	}
+	return yours, people
 }
 
 // callers are whom a call in r is for (bridge.Matrix.WithCallers, m8-plan D46): in a group
@@ -279,17 +291,18 @@ type Hub struct {
 	current map[LoginKey]*login                 // each login's attached generation
 	rooms   map[id.RoomID]*roomState            // rooms with a call or a pending decline
 	members map[id.RoomID]map[string]seenMember // call.member state keys seen, for the trigger's transition
-	bridged map[bridgedCall]time.Time           // the bridged calls Bridged knows → until when; zero while the call runs
-	late    map[id.RoomID]time.Time             // rooms where your next membership may still belong to the last call → until when
+	bridged map[bridgedKey]*bridgedCall         // the calls Bridged knows
+	late    map[id.RoomID]lateJoin              // rooms where your next membership may still belong to the last call
 	devices map[id.UserID]bool                  // users whose call device exists (this process created it)
 	sticky  map[id.RoomID]bool                  // rooms whose Matrix 2.0 membership was warned about
 }
 
 // joinOptions are how one of our identities is in a room's call.
 type joinOptions struct {
-	mode    bridge.VideoMode
-	callers func(id.UserID) bool // whom the call is for (bridge.Matrix.WithCallers); nil: any human
-	people  bridge.PersonJoin    // the far side's people's tiles (bridge.Matrix.WithPeople); nil: none
+	mode        bridge.VideoMode
+	callers     func(id.UserID) bool // whom the call is for (bridge.Matrix.WithCallers); nil: any human
+	people      bridge.PersonJoin    // the far side's people's tiles (bridge.Matrix.WithPeople); nil: none
+	peopleVideo bridge.VideoMode     // theirs
 }
 
 // timing are the constants above, as fields so tests can shorten them; ring is the
@@ -305,6 +318,9 @@ type seenMember struct {
 	ts     int64 // origin_server_ts (ms)
 	sender id.UserID
 	at     time.Time // when the hub got it: D50's check at the admission (m8-plan)
+	// left is when the hub saw it end, if no call of ours ran in the room then: the
+	// outcome of one that did says whether its human hung up (Hub.belongsUntil).
+	left time.Time
 }
 
 // roomState is what a room has going on: a call, and the pending decline of an outgoing
@@ -316,16 +332,34 @@ type roomState struct {
 
 // activeCall is a running call.
 type activeCall struct {
-	events  chan *event.Event
-	bridged *bridgedCall // its record in Hub.bridged, nil if none; guarded by Hub.mu
+	events chan *event.Event
+	record *bridgedCall // its record in Hub.bridged, nil if none; guarded by Hub.mu
 }
 
-// bridgedCall names a bridged call. The login is part of it: two logins of one bridge may
-// call each other, and each has its own notices.
-type bridgedCall struct {
+// bridgedKey names a bridged call. The login is part of it: two logins of one bridge may
+// call each other or be in one group, whose calls have one ID for both, and each has its own
+// notices.
+type bridgedKey struct {
 	login  LoginKey
 	callID string
 }
+
+// bridgedCall is what is kept of a call that was bridged (Hub.bridged, SD74, SD89).
+type bridgedCall struct {
+	until  time.Time // when Bridged forgets it; zero while it is live: it rings or is answered here. Guarded by Hub.mu
+	notice string    // the last notice about it (portalRoom.Notice); the call's goroutine's until callOver
+}
+
+func (b *bridgedCall) live() bool { return b.until.IsZero() }
+
+// lateJoin is until when your next membership in a room may still belong to its last call
+// (Hub.belongsUntil).
+type lateJoin struct {
+	until  time.Time
+	rejoin bool // your client's own, after a lost connection (D75), not a late answer to our ring
+}
+
+func (l lateJoin) open(now time.Time) bool { return now.Before(l.until) }
 
 // sdkLog is done once: the LiveKit SDK has one logger per process.
 var sdkLog sync.Once
@@ -341,11 +375,11 @@ func New(net Network, cfg Config, d Deps, log zerolog.Logger) *Hub {
 		t: timing{TriggerMaxAge, PendingDeclineWait, SweepTimeout, DetachTimeout, RecordMaxAge, LateAnswerWindow,
 			LateRejoinWindow, bridge.MaxRingTimeout, bridge.DefaultHold, settingRetry},
 		logins: map[any]*login{}, current: map[LoginKey]*login{}, rooms: map[id.RoomID]*roomState{},
-		members: map[id.RoomID]map[string]seenMember{}, bridged: map[bridgedCall]time.Time{}, late: map[id.RoomID]time.Time{},
+		members: map[id.RoomID]map[string]seenMember{}, bridged: map[bridgedKey]*bridgedCall{}, late: map[id.RoomID]lateJoin{},
 		devices: map[id.UserID]bool{}, sticky: map[id.RoomID]bool{}}
 	h.join = func(ctx context.Context, cli *mautrix.Client, room id.RoomID, o joinOptions, log zerolog.Logger) (
 		bridge.MatrixCall, error) {
-		return bridge.OpenMatrix(cli, room, h.d.HTTP, log).WithCallers(o.callers).WithPeople(o.people).JoinCall(ctx, o.mode)
+		return bridge.OpenMatrix(cli, room, h.d.HTTP, log).WithCallers(o.callers).WithPeople(o.people, o.peopleVideo).JoinCall(ctx, o.mode)
 	}
 	return h
 }
@@ -380,20 +414,45 @@ func (h *Hub) Bridged(login LoginKey, callID string) bool {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	until, ok := h.bridged[bridgedCall{login, callID}]
-	return ok && (until.IsZero() || time.Now().Before(until))
+	b := h.bridged[bridgedKey{login, callID}]
+	return b != nil && (b.live() || time.Now().Before(b.until))
 }
 
-// markBridged records login's running call c as callID, dropping the expired records; callOver
-// lets the record expire. h.mu must be held.
-func (h *Hub) markBridged(login LoginKey, c *activeCall, callID string) {
-	for b, until := range h.bridged {
-		if !until.IsZero() && !time.Now().Before(until) {
-			delete(h.bridged, b)
+// markBridged records login's running call c as callID and drops the expired records; before
+// is forgetBridged's, nil for an outgoing call. h.mu must be held.
+func (h *Hub) markBridged(login LoginKey, c *activeCall, callID string, before *bridgedCall) {
+	for k, b := range h.bridged {
+		if !b.live() && !time.Now().Before(b.until) {
+			delete(h.bridged, k)
 		}
 	}
-	c.bridged = &bridgedCall{login, callID}
-	h.bridged[*c.bridged] = time.Time{}
+	c.record = &bridgedCall{}
+	if before != nil {
+		c.record.notice = before.notice
+	}
+	h.bridged[bridgedKey{login, callID}] = c.record
+}
+
+// endBridged ends the life of c's record, if it has one: Bridged knows the call for another
+// recordMaxAge. h.mu must be held.
+func (h *Hub) endBridged(c *activeCall) {
+	if c.record != nil {
+		c.record.until = time.Now().Add(h.t.recordMaxAge)
+	}
+}
+
+// forgetBridged drops and returns the record of a call that is offered again. A live one
+// keeps it (nil): the network's code may hand out a repeated offer of it too.
+func (h *Hub) forgetBridged(login LoginKey, callID string) *bridgedCall {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	key := bridgedKey{login, callID}
+	b := h.bridged[key]
+	if b == nil || b.live() {
+		return nil
+	}
+	delete(h.bridged, key)
+	return b
 }
 
 // room is room's state, created if needed. h.mu must be held.

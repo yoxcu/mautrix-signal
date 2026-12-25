@@ -83,6 +83,7 @@ var (
 	replyNoMembers          = waNet.replyNoMembers()
 	replyRoster             = waNet.replyRoster()
 	replyGroupRing          = waNet.replyGroupRing()
+	replyGroupVideoRing     = waNet.replyGroupVideoRing()
 	replyInElementCall      = waNet.replyInElementCall
 )
 
@@ -128,7 +129,8 @@ func newFakeHS(t *testing.T) *fakeHS {
 const fakeHSURL = "http://hs.test"
 
 // RoundTrip answers without a socket, so a test may run in a synctest bubble. A request to
-// any other host is refused.
+// any other host is refused, and a hold that panics with http.ErrAbortHandler breaks the
+// connection, as in net/http.
 func (f *fakeHS) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.URL.Scheme+"://"+r.URL.Host != fakeHSURL {
 		return nil, errors.New("connection refused")
@@ -138,7 +140,17 @@ func (f *fakeHS) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	defer r.Body.Close()
 	answered := make(chan *http.Response, 1)
+	aborted := make(chan struct{})
 	go func() {
+		defer func() {
+			switch p := recover(); p {
+			case nil:
+			case http.ErrAbortHandler:
+				close(aborted)
+			default:
+				panic(p)
+			}
+		}()
 		w := httptest.NewRecorder()
 		f.serve(w, r)
 		answered <- w.Result()
@@ -146,6 +158,8 @@ func (f *fakeHS) RoundTrip(r *http.Request) (*http.Response, error) {
 	select {
 	case resp := <-answered:
 		return resp, nil
+	case <-aborted:
+		return nil, io.ErrUnexpectedEOF
 	case <-r.Context().Done():
 		return nil, r.Context().Err()
 	}
@@ -363,13 +377,14 @@ func (f *fakeHS) groupPortal(room id.RoomID, announce bool) {
 
 // fakeResolver knows the portals of login.
 type fakeResolver struct {
-	mu       sync.Mutex
-	login    LoginKey
-	rooms    map[id.RoomID]Room
-	err      error
-	groupErr error                // Outbound's error for a group portal, if set (ErrSharedPortal, ErrNoLogin)
-	inbound  func()               // runs at the start of Inbound, if set
-	members  map[string]id.UserID // Member's: who has a ghost in every group portal
+	mu         sync.Mutex
+	login      LoginKey
+	rooms      map[id.RoomID]Room
+	err        error
+	groupErr   error                // Outbound's error for a group portal, if set (ErrSharedPortal, ErrNoLogin)
+	inbound    func()               // runs at the start of Inbound, if set
+	inboundErr error                // Inbound's error, if set
+	members    map[string]id.UserID // Member's: who has a ghost in every group portal
 }
 
 func (r *fakeResolver) Inbound(_ context.Context, login LoginKey, peer string) (*Room, error) {
@@ -378,8 +393,11 @@ func (r *fakeResolver) Inbound(_ context.Context, login LoginKey, peer string) (
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.err != nil {
+	switch {
+	case r.err != nil:
 		return nil, r.err
+	case r.inboundErr != nil:
+		return nil, r.inboundErr
 	}
 	for _, room := range r.rooms {
 		if room.Peer == peer && login == r.login {
@@ -554,8 +572,8 @@ func (s *fakeSession) GroupCallTargets(context.Context, string) ([]string, error
 	return slices.Clone(s.targets), s.targetsErr
 }
 
-func (s *fakeSession) DialGroup(_ context.Context, group string, targets []string,
-	video bool, _ zerolog.Logger) (bridge.OutboundLeg, error) {
+func (s *fakeSession) DialGroup(_ context.Context, group string, targets []string, video bool,
+	_ zerolog.Logger) (bridge.OutboundLeg, error) {
 	s.dials.Add(1)
 	if s.dialErr != nil {
 		return nil, s.dialErr
@@ -587,7 +605,7 @@ type fakeLeg struct {
 	targets               []string // DialGroup's targets
 
 	mu       sync.Mutex
-	log      []string // "answer", "reject", "hangup <reason>"
+	log      []string // "answer", "reject", "drop", "hangup <reason>"
 	hungUpAt time.Time
 	reason   string
 }
@@ -653,6 +671,14 @@ func (l *fakeLeg) Hangup(reason string) {
 	l.end(reason)
 }
 func (l *fakeLeg) Answer() error { l.record("answer"); return nil }
+func (l *fakeLeg) EndLocally(reason string) bool {
+	if l.EndReason() != "" { // as wa.Leg: over already
+		return false
+	}
+	l.record("drop")
+	l.end(reason)
+	return true
+}
 func (l *fakeLeg) Reject() error { l.record("reject"); l.end("rejected"); return nil }
 
 // fakeCall is the ghost's MatrixCall without LiveKit: its membership, ring and reads go
@@ -952,7 +978,7 @@ func (e *env) ghostState(room id.RoomID, ghost id.UserID) map[string]any {
 	return e.hs.content(room, rtc.CallMemberType, rtc.StateKey(ghost, GhostDevice, "10"))
 }
 
-// incoming offers an incoming call from peer on l and returns its leg.
+// incoming offers an incoming call from peer (or in it, a group) on l and returns its leg.
 func (e *env) incoming(l *login, callID string, peer string, video bool) *fakeLeg {
 	leg := newFakeLeg()
 	e.h.Offer(context.Background(), l, Offer{CallID: callID, Peer: peer, Video: video, At: time.Now(),

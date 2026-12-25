@@ -6,6 +6,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
+	"time"
 
 	"github.com/purpshell/meowcaller/signaling"
 	waBinary "go.mau.fi/whatsmeow/binary"
@@ -27,11 +30,7 @@ func (e *engine) onUnknownCallEvent(node *waBinary.Node) {
 			e.c.log.Warn().Err(parseErr).Str("call_id", envelope.CallID).Msg("parse group update failed")
 			return
 		}
-		update := groupCallUpdateFromSignaling(*parsed)
-		e.applyGroupUpdate(update)
-		if update.RekeyRequested {
-			e.answerGroupRekey(update.CallID, update.TransactionID)
-		}
+		e.takeGroupRoster(groupCallUpdateFromSignaling(*parsed), "group_update")
 	case "waiting_room_update":
 		room, parseErr := signaling.ParseWaitingRoomUpdate(&envelope.Action)
 		if parseErr != nil {
@@ -59,11 +58,7 @@ func (e *engine) onUnknownCallEvent(node *waBinary.Node) {
 			Msg("group rekey received")
 		if err = e.ingestGroupEpoch(context.Background(), envelope); err != nil {
 			e.c.log.Warn().Err(err).Str("call_id", envelope.CallID).Msg("group rekey ingest failed")
-			return
 		}
-		e.c.log.Debug().
-			Str("call_id", envelope.CallID).
-			Msg("group rekey installed")
 	}
 }
 
@@ -148,15 +143,27 @@ func callControlParticipant(envelope *signaling.CallControlEnvelope) types.JID {
 	return envelope.From.ToNonAD()
 }
 
+// takeGroupRoster is what every roster gets, whichever stanza (source) brought it: it is
+// applied, and then the new key it may ask for is made.
+func (e *engine) takeGroupRoster(update groupCallUpdate, source string) {
+	if update.Relay != nil {
+		e.noteGroupRelay(update, source)
+	}
+	e.applyGroupUpdate(update)
+	if update.RekeyRequested {
+		e.answerGroupRekey(update.CallID, update.TransactionID)
+	}
+}
+
 // answerGroupRekey answers a rekey request made at transactionID with a fresh epoch of
 // ours for the committed roster, which may hold PIDs an earlier update of the same
-// transaction brought. An incoming group call that Answer has not accepted yet keeps the
-// latest request for Answer instead: a preaccepted invite is no member yet, and keying
-// the call from here would replace the epoch its real participants use.
+// transaction brought. Not while this device is no member of the call (keysGroup): an epoch
+// from here would replace the one its real participants use. Answer looks at the roster's
+// request again.
 func (e *engine) answerGroupRekey(callID string, transactionID uint32) {
 	e.mu.Lock()
 	m := e.calls[callID]
-	if m == nil || !m.claimGroupRekey(transactionID) {
+	if m == nil || !m.asksForGroupKey(transactionID) {
 		e.mu.Unlock()
 		e.c.log.Debug().
 			Str("call_id", callID).
@@ -164,32 +171,46 @@ func (e *engine) answerGroupRekey(callID string, transactionID uint32) {
 			Msg("group rekey request is stale or already answered")
 		return
 	}
-	roster := cloneGroupCallUpdate(*m.groupUpdate)
-	if m.unansweredGroupInvite() {
-		m.pendingRekey = &roster
+	if !m.keysGroup() {
+		answered := m.answered
 		e.mu.Unlock()
-		e.c.log.Debug().Str("call_id", callID).Msg("group rekey request deferred until Answer")
+		e.c.log.Info().Str("call_id", callID).Uint32("transaction_id", transactionID).Bool("answered", answered).
+			Msg("group rekey request not answered: this device is no member of the call (yet)")
 		return
 	}
+	m.groupRekeyTxID = transactionID // claimed
+	roster := cloneGroupCallUpdate(*m.groupUpdate)
 	e.mu.Unlock()
 	e.fanOutGroupRekey(roster)
 }
 
-// claimGroupRekey claims the answer to a rekey request made at transactionID, so that a
-// repeat of the request does not key the call twice: only while the committed roster is at
+// asksForGroupKey reports whether a rekey request made at transactionID is still open, so
+// that a repeat of it does not key the call twice: only while the committed roster is at
 // exactly that transaction, and not once it is claimed or its epoch is installed. The
 // caller holds e.mu.
-func (m *engineCall) claimGroupRekey(transactionID uint32) bool {
+func (m *engineCall) asksForGroupKey(transactionID uint32) bool {
 	// Source of truth: https://github.com/purpshell/meowcaller/pull/73 (claimGroupRekey)
-	if m.groupUpdate == nil || m.groupUpdate.TransactionID != transactionID ||
-		m.groupRekeyTxID >= transactionID ||
-		m.hasGroupEpoch && m.groupEpochTxID >= transactionID {
+	return m.groupUpdate != nil && m.groupUpdate.TransactionID == transactionID &&
+		m.groupRekeyTxID < transactionID &&
+		!(m.hasGroupEpoch && m.groupEpochTxID >= transactionID)
+}
+
+// keysGroup reports whether this device may key the call: one that came in only once Answer
+// accepted it and the roster lists this very device as connected (not just our account,
+// whose phone may be in the call); a 1:1 call's roster (peerOnly) need not list us. The
+// caller holds e.mu.
+func (m *engineCall) keysGroup() bool {
+	if m.direction != CallDirectionIncoming {
+		return true
+	}
+	if m.unansweredGroupInvite() {
 		return false
 	}
-	if !m.unansweredGroupInvite() {
-		m.groupRekeyTxID = transactionID
-	}
-	return true
+	return m.peerOnly || slices.ContainsFunc(m.groupUpdate.Participants, func(p groupCallParticipant) bool {
+		return p.State == "connected" && slices.ContainsFunc(p.Devices, func(d groupCallDevice) bool {
+			return d.JID.String() == m.selfLID
+		})
+	})
 }
 
 // fanOutGroupRekey answers a claimed rekey request. A fan-out that installed no epoch (no
@@ -209,7 +230,8 @@ func (e *engine) fanOutGroupRekey(roster groupCallUpdate) {
 // mergeGroupUpdate is the snapshot a call holds after update, and whether that differs from
 // current. The higher transaction decides the roster, current's at a tie. What that
 // snapshot leaves out comes from the other one: the PIDs of its connected devices, except
-// from an update older than current, and the relay, of which the newer allocation wins.
+// from an update older than current, and at a tie the request for a key. The relay is
+// replacesRelay's.
 func mergeGroupUpdate(current *groupCallUpdate, update groupCallUpdate) (merged groupCallUpdate, changed bool) {
 	// Source of truth: https://github.com/purpshell/meowcaller/pull/73 (completeGroupSnapshot)
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/d3437534914af0dd56cfbb3148e2671389cdaaac/wacore/src/voip_control/group.rs#L142-L218
@@ -217,16 +239,35 @@ func mergeGroupUpdate(current *groupCallUpdate, update groupCallUpdate) (merged 
 		return cloneGroupCallUpdate(update), true
 	}
 	merged, other := cloneGroupCallUpdate(*current), cloneGroupCallUpdate(update)
+	held, got := merged.Relay, other.Relay
 	if update.TransactionID > current.TransactionID {
 		merged, other, changed = other, merged, true
 	}
 	if update.TransactionID >= current.TransactionID && fillGroupPIDs(&merged, other) {
 		changed = true
 	}
-	if other.Relay != nil && (merged.Relay == nil || other.Relay.TransactionID > merged.Relay.TransactionID) {
-		merged.Relay, changed = other.Relay, true
+	if update.TransactionID == current.TransactionID && update.RekeyRequested && !merged.RekeyRequested {
+		merged.RekeyRequested, changed = true, true
+	}
+	if merged.Relay = held; got != nil && got.replacesRelay(held, update.TransactionID > current.TransactionID) {
+		merged.Relay, changed = got, true
 	}
 	return merged, changed
+}
+
+// replacesRelay reports whether r, which an update brought, takes the place of the relay a
+// call holds: the newer allocation wins, at a tie the one of the newer roster. An offer's
+// relay is only a stopgap that any other replaces.
+func (r *groupCallRelay) replacesRelay(held *groupCallRelay, newerRoster bool) bool {
+	switch {
+	case held == nil:
+		return true
+	case r.provisional != held.provisional:
+		return held.provisional
+	case newerRoster:
+		return r.TransactionID >= held.TransactionID
+	}
+	return r.TransactionID > held.TransactionID
 }
 
 // fillGroupPIDs gives to's connected devices without a PID the one from holds for them,
@@ -392,10 +433,12 @@ func (e *engine) ingestGroupEpoch(ctx context.Context, envelope *signaling.CallC
 		return fmt.Errorf("meowcaller: group rekey key is %d bytes, want 32", len(rawKey))
 	}
 	defer clear(rawKey)
-	return e.installGroupEpoch(rekey.CallID, rekey.TransactionID, rawKey)
+	return e.installGroupEpoch(rekey.CallID, rekey.TransactionID, rawKey, e.c.names.jid(envelope.From))
 }
 
-func (e *engine) installGroupEpoch(callID string, transactionID uint32, rawKey []byte) error {
+// installGroupEpoch makes rawKey the call's key if it is newer than the one it has; source
+// is who made it (a GroupStep's).
+func (e *engine) installGroupEpoch(callID string, transactionID uint32, rawKey []byte, source string) error {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/d9df3eb9d96ea5260ffcd4036b6669499a1c1bc2/datasheets/voip-group-key-epoch-fanout.md#L85-L143
 	if callID == "" || transactionID == 0 || len(rawKey) != 32 {
 		return errors.New("meowcaller: invalid group key epoch")
@@ -450,11 +493,21 @@ func (e *engine) installGroupEpoch(callID string, transactionID uint32, rawKey [
 	m.groupRawEpoch = bytes.Clone(rawKey)
 	m.groupEpochTxID = transactionID
 	m.hasGroupEpoch = true
+	call := m.call
 	e.mu.Unlock()
+	e.noteGroupStep(call, GroupStep{Kind: GroupStepKey, Source: source, TransactionID: transactionID})
 	e.maybeStartMedia(callID)
 	return nil
 }
 
+// groupRekeyTimeout bounds the encryption of a key for one device: fetching the prekeys of
+// one we have no session with can hang for long.
+const groupRekeyTimeout = 10 * time.Second
+
+// distributeRequestedGroupEpoch makes a new key and sends it to the members' connected
+// devices, to each as soon as it is encrypted for it, so that none waits for another. A
+// device it cannot reach goes without, named in the error; the key is in use here from the
+// first one it reached, so if there is none, there is no new key.
 func (e *engine) distributeRequestedGroupEpoch(ctx context.Context, update groupCallUpdate) error {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/d9df3eb9d96ea5260ffcd4036b6669499a1c1bc2/datasheets/voip-group-key-epoch-fanout.md#L99-L162
 	self := e.c.wa.Store.GetLID()
@@ -463,43 +516,65 @@ func (e *engine) distributeRequestedGroupEpoch(ctx context.Context, update group
 		return errors.New("meowcaller: group rekey has no remote connected devices")
 	}
 	rawKey := make([]byte, 32)
+	defer clear(rawKey)
 	if _, err := rand.Read(rawKey); err != nil {
 		return err
 	}
-	nodes := make([]waBinary.Node, len(recipients))
+	call := e.lookup(update.CallID)
+	if call == nil {
+		return errGroupCallEnded
+	}
+	errs := make([]error, len(recipients))
+	var devices sync.WaitGroup
 	for i, recipient := range recipients {
-		ciphertext, encType, _, err := encryptCallKeyForDevice(ctx, e.c.wa, recipient, rawKey)
-		if err != nil {
-			clear(rawKey)
-			return fmt.Errorf("meowcaller: encrypt group epoch for %s: %w", e.c.names.jid(recipient), err)
-		}
-		node, err := signaling.BuildGroupEncRekey(signaling.GroupEncRekeyParams{
-			CallID: update.CallID, To: recipient, CallCreator: update.CallCreator,
-			TransactionID: update.TransactionID, RequestID: e.nextCallNodeID(),
-			DeviceKey: signaling.OfferDeviceKey{
-				DeviceJid: recipient, Ciphertext: ciphertext, EncType: encType,
-			},
+		devices.Go(func() {
+			if err := e.sendGroupEpoch(ctx, call, update, recipient, rawKey); err != nil {
+				errs[i] = fmt.Errorf("meowcaller: group epoch for %s: %w", e.c.names.jid(recipient), err)
+			}
 		})
-		if err != nil {
-			clear(rawKey)
-			return err
+	}
+	devices.Wait()
+	return errors.Join(errs...)
+}
+
+var errGroupCallEnded = errors.New("meowcaller: the group call ended before its new key went out")
+
+// sendGroupEpoch sends recipient the key for call, then puts it to use here (which changes
+// nothing after the first device).
+func (e *engine) sendGroupEpoch(ctx context.Context, call *engineCall, update groupCallUpdate, recipient types.JID, rawKey []byte) error {
+	encryptCtx, cancel := context.WithTimeout(ctx, groupRekeyTimeout)
+	defer cancel()
+	node, err := e.groupRekeyNode(encryptCtx, update, recipient, rawKey)
+	if err != nil {
+		return fmt.Errorf("encrypt: %w", err)
+	}
+	if e.lookup(update.CallID) != call { // it may even ring anew
+		return errGroupCallEnded
+	}
+	if err = e.transmitCallNode(ctx, node); err != nil { // not encryptCtx: it may just have run out
+		return fmt.Errorf("send: %w", err)
+	}
+	return e.installGroupEpoch(update.CallID, update.TransactionID, rawKey, GroupKeyOurs)
+}
+
+// groupRekeyNode is the enc_rekey that gives recipient the key.
+func (e *engine) groupRekeyNode(ctx context.Context, update groupCallUpdate, recipient types.JID, rawKey []byte) (waBinary.Node, error) {
+	ciphertext, encType, needIdentity, err := e.encryptCallKey(ctx, recipient, rawKey)
+	if err != nil {
+		return waBinary.Node{}, err
+	}
+	var identity []byte
+	if needIdentity {
+		if identity, err = signedDeviceIdentity(e.c.wa); err != nil {
+			return waBinary.Node{}, err
 		}
-		nodes[i] = node
 	}
-	var fanoutErrors []error
-	for i, node := range nodes {
-		if err := e.transmitCallNode(ctx, node); err != nil {
-			fanoutErrors = append(
-				fanoutErrors,
-				fmt.Errorf("meowcaller: send group epoch to %s: %w", e.c.names.jid(recipients[i]), err),
-			)
-		}
-	}
-	if err := e.installGroupEpoch(update.CallID, update.TransactionID, rawKey); err != nil {
-		fanoutErrors = append(fanoutErrors, fmt.Errorf("meowcaller: install local group epoch: %w", err))
-	}
-	clear(rawKey)
-	return errors.Join(fanoutErrors...)
+	return signaling.BuildGroupEncRekey(signaling.GroupEncRekeyParams{
+		CallID: update.CallID, To: recipient, CallCreator: update.CallCreator,
+		TransactionID: update.TransactionID, RequestID: e.nextCallNodeID(),
+		DeviceKey:      signaling.OfferDeviceKey{DeviceJid: recipient, Ciphertext: ciphertext, EncType: encType},
+		DeviceIdentity: identity,
+	})
 }
 
 func groupRekeyRecipients(update groupCallUpdate, self types.JID) []types.JID {

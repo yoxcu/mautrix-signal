@@ -17,13 +17,19 @@ calls:
     # phone shows "Reconnecting" and hangs up by itself about 33 s after the loss; false = they hear silence.
     hold_pause_media: true
     # WhatsApp group calls from group portals: "!wa call" in a group portal rings you, and your answer calls the
-    # group on WhatsApp as a voice call. Not in group portals shared with another Matrix user's login or with a relay.
+    # group on WhatsApp as a voice call. With multi, a voice call that someone else starts in the group rings you
+    # there too; while it rings (up to 90 s), another incoming call rings on your phone only. Not in group portals
+    # shared with another Matrix user's login or with a relay.
     group_calls:
-        # The Matrix users whose logins may call their groups, e.g. ["@you:example.com"]. Empty = nobody: group
+        # The Matrix users whose logins have group calls, e.g. ["@you:example.com"]. Empty = nobody: group
         # portals stay as they are. A group portal's first call allows call memberships and call declines there
         # for good (its power levels), which enables Element's call buttons in it.
         users: []
         # false = only groups with one other member, called 1:1. true = groups with up to 31 other members too:
-        # every member's phone rings.
+        # "!wa call" rings every member's phone, and calls that others start ring here.
         multi: false
+        # true = "!wa call video" calls a group as a WhatsApp video call, with your camera, and every group call shows
+        # the members' cameras on their tiles, at most 6 at once. Not tried with real WhatsApp groups yet.
+        # false = the command refuses it and rings nobody, and nobody's camera is shown. "!wa call" never sends yours.
+        video: false
 `

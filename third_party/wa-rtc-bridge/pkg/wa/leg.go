@@ -8,6 +8,7 @@ import (
 
 	"github.com/purpshell/meowcaller"
 	"github.com/rs/zerolog"
+	"go.mau.fi/whatsmeow/types"
 
 	"wa-rtc-bridge/pkg/bridge"
 	"wa-rtc-bridge/pkg/media"
@@ -24,8 +25,8 @@ func (c RingConfig) new() *media.Ring {
 	return media.NewRing(media.Samples(c.Prefill), media.Samples(c.Max))
 }
 
-// Leg is a WhatsApp call as a bridge.Leg: a 1:1 call, or a group call we placed
-// (DialGroup), whose audio is one voice per member (people.go). meowcaller pushes
+// Leg is a WhatsApp call as a bridge.Leg: a 1:1 call, or a group call, placed by us
+// (DialGroup) or by others (NewLeg), whose audio is one voice per member (people.go). meowcaller pushes
 // received audio into a ring (from its relay goroutine) and pulls outbound audio from a
 // Switch set by Play (on its 60 ms ticker); both sides stay non-blocking.
 // It is also the call's bridge.VideoSource (video.go) and bridge.VideoTarget (send.go),
@@ -45,21 +46,24 @@ type Leg struct {
 	once     sync.Once // closes ready
 	accept   sync.Once // closes accepted
 
-	// endMu serialises Answer and the local ends (Hangup, Reject, endElsewhere): each
+	// An incoming call's (Session.NewLeg), before the callbacks.
+	incoming bool
+	ownOther func(types.JID) bool // Session.ownOtherDevice
+
+	// endMu serialises Answer and the local ends (Hangup, Reject, EndLocally): each
 	// checks Done and acts as one step, and Done is closed when an end returns. meowcaller
 	// fires OnEnd → finish inside them, which takes mu only.
 	endMu       sync.Mutex
 	mu          sync.Mutex
 	localReason string // the reason given to Hangup or Reject, over meowcaller's
 	reason      string
+	answered    bool   // Answer was called: what comes after is no longer another device's
 	acceptedBy  string // what closed accepted (AcceptedByAccept, …)
 	onDone      func() // Session.NewLeg's: forget the call once the leg is done
 
 	// Video (video.go).
-	video   media.VideoSwitch // the peer's frames, to SendVideoTo's sink; sealed in a group call (D59)
-	stanzas queue             // our video stanzas, sent in order (D18)
-	vmu     sync.Mutex
-	vrx     media.VideoRxStats // since the previous VideoStats; VideoCall is IsVideo when wired
+	cam     *camera // the peer's: a 1:1 call's; a group call's members have their own (people.go)
+	stanzas queue   // our video stanzas, sent in order (D18)
 
 	// Our video (send.go).
 	clk     media.Clock // the send half's time; tests run it in virtual time
@@ -70,7 +74,7 @@ type Leg struct {
 	idle    *time.Timer // the sender's idle timer (D29); nil until first armed
 
 	// The group roster (group.go, m8-plan D59).
-	group  bool // a group call we placed (DialGroup, setGroup); false for a 1:1 call, also one turned into a group call
+	group  bool // a group call from its start (setGroup); false for a 1:1 call, also one turned into a group call
 	gmu    sync.Mutex
 	roster Roster
 	turned bool // under gmu: a 1:1 call's roster named a second member besides us (escalated ran)
@@ -89,6 +93,7 @@ type control interface {
 	StopVideo() error
 	StartVideo() error
 	RequestPeerKeyframe() error
+	RequestParticipantKeyframe(ssrc uint32) error
 	SendVideoWithDuration(accessUnit []byte, duration time.Duration) error
 	Receive(sink meowcaller.AudioSink)
 	OnParticipantAudio(fn func(meowcaller.ParticipantAudioFrame))
@@ -107,8 +112,8 @@ var (
 
 // wireLeg wires a call's audio, video and lifecycle, for both directions: Session.NewLeg
 // for an incoming call (before Answer, so nothing is missed), Session.Dial and DialGroup
-// for an outgoing one (only after meowcaller placed it). setup, if not nil, makes it a
-// group portal's call (setGroup, setMember) before the callbacks. Until Play
+// for an outgoing one (only after meowcaller placed it). setup, if not nil, runs before the
+// callbacks: it makes it an incoming call, a group portal's (setGroup, setMember). Until Play
 // is called the call sends silence; until SendVideoTo the peer's video is dropped; until
 // VideoIn we send no video (and a video call announces our camera off sendIdle after the
 // answer, D40). If the contact turns a 1:1 call into a group call, video stops both ways
@@ -128,7 +133,7 @@ func wireLeg(call *meowcaller.Call, rx RingConfig, log zerolog.Logger, setup fun
 	call.OnVideoKeyframeRequest(func() { l.peerKeyframe(l.clk.Now()) })
 	call.OnStateChange(func(p meowcaller.CallPhase) { log.Info().Str("phase", phaseName(p)).Msg("whatsapp call phase") })
 	call.OnMuteState(func(muted bool) { log.Info().Bool("muted", muted).Msg("whatsapp peer mute state") })
-	call.OnEnd(func(reason string) { l.finish(remoteReason(reason)) })
+	call.OnEnd(func(reason string) { l.finish(l.remoteReason(reason)) })
 	// Fires only for outgoing calls, and replays an accept that came before this.
 	call.OnPeerAccept(l.markAccepted)
 	// Replays the latest roster, an outgoing group call's seed of its targets.
@@ -148,11 +153,11 @@ func newLeg(call control, rx RingConfig, log zerolog.Logger) *Leg {
 		ready:    make(chan struct{}),
 		accepted: make(chan struct{}),
 		done:     make(chan struct{}),
-		vrx: media.VideoRxStats{VideoCall: video, RTPOrientation: -1, StanzaOrientation: -1, LastRaw: -1,
-			Orientation: -1},
-		clk: media.RealClock{},
-		snd: sender{idle: sendIdle, video: video},
+		cam:      newCamera(func(uint32) error { return call.RequestPeerKeyframe() }, log),
+		clk:      media.RealClock{},
+		snd:      sender{idle: sendIdle, video: video},
 	}
+	l.cam.rx.VideoCall = video
 	l.src = &sourceAdapter{src: &l.tx}
 	l.stanzas.done = l.done
 	l.out.done = l.done
@@ -176,9 +181,9 @@ func (l *Leg) mediaReady(now time.Time) {
 	l.once.Do(func() {
 		l.log.Info().Msg("whatsapp media flowing (first inbound packet decoded)")
 		close(l.ready)
-		l.vmu.Lock()
-		video := l.vrx.VideoCall
-		l.vmu.Unlock()
+		l.cam.mu.Lock()
+		video := l.cam.rx.VideoCall
+		l.cam.mu.Unlock()
 		if video {
 			l.markVideoOn(now)
 		}
@@ -199,13 +204,16 @@ var ErrEnded = errors.New("the WhatsApp call has already ended")
 // Answer accepts the (ringing, inbound) call; once it returned nil our camera may be
 // sent (D29's open). A call that ended, or another device answered, is not answered.
 // meowcaller sends our <accept> only at the caller's first <mute_v2> (~0.4 s later); until
-// then another device's answer still ends the call (endElsewhere) and ours is never sent.
+// then another device's answer still ends the call (EndLocally) and ours is never sent.
 func (l *Leg) Answer() error {
 	l.endMu.Lock()
 	if l.ended() {
 		l.endMu.Unlock()
 		return ErrEnded
 	}
+	l.mu.Lock()
+	l.answered = true
+	l.mu.Unlock()
 	err := l.call.Answer()
 	l.endMu.Unlock()
 	if err != nil {
@@ -229,15 +237,18 @@ func (l *Leg) Ready() <-chan struct{} { return l.ready }
 // Accepted is closed when the peer accepts an outgoing call (meowcaller's
 // OnPeerAccept, a 1:1 call's only answer signal); for a group call also at a member's
 // join in the roster or its media, whichever comes first (m8-plan D59, R100; AcceptedBy
-// says which). Never for an incoming call.
+// says which). Never for an incoming call, whose members were there before us.
 func (l *Leg) Accepted() <-chan struct{} { return l.accepted }
 
 // markAccepted is meowcaller's OnPeerAccept, on whatsmeow's event goroutine.
 func (l *Leg) markAccepted() { l.acceptBy(AcceptedByAccept) }
 
 // acceptBy closes Accepted, once, for by's reason, and our camera may be sent (D29's
-// open).
+// open). Not in an incoming call: Answer did that.
 func (l *Leg) acceptBy(by string) {
+	if l.incoming {
+		return
+	}
 	l.accept.Do(func() {
 		ev := l.log.Info()
 		if l.group {
@@ -297,10 +308,11 @@ func (l *Leg) EndReason() string {
 // meowcaller ends such a call with "server:<code>" (an error ack with a call ID).
 func (l *Leg) Refused() bool { return strings.HasPrefix(l.EndReason(), "server:") }
 
-// Hangup ends the call (before an outgoing call is accepted: cancels it). Done is
-// closed when it returns, even if meowcaller does not report the end (it doesn't for
-// calls whose media already died). Once the call ended it does nothing: meowcaller would
-// send a stray terminate for a call it already dropped.
+// Hangup ends the call (before an outgoing call is accepted: cancels it) and tells WhatsApp;
+// a group call that others started goes on for them (D76). Done is closed when it returns,
+// even if meowcaller does not report the end (it doesn't for calls whose media already
+// died). Once the call ended it does nothing: meowcaller would send a stray terminate for a
+// call it already dropped.
 func (l *Leg) Hangup(reason string) {
 	if err := l.end(reason, l.call.Hangup); err != nil {
 		l.log.Debug().Err(err).Msg("hangup")
@@ -334,14 +346,14 @@ func (l *Leg) end(reason string, send func() error) error {
 	return err
 }
 
-// endElsewhere ends the incoming call with reason because another device of our account
-// took it (Session.acceptedElsewhere, on whatsmeow's event goroutine), and reports
-// whether it did: not once the call ended, nor once meowcaller sent our <accept> (the
-// call is answered here). It sends nothing to WhatsApp: a terminate or reject from this
-// device could end the call on the phone. meowcaller's EndLocally drops the call there
+// EndLocally ends the incoming call with reason and without a word to WhatsApp, because
+// another device of our account took it (Session.acceptedElsewhere and groupState, on
+// whatsmeow's event goroutine) or because we stop offering it, and reports whether it did:
+// not once the call ended, nor once meowcaller sent our <accept> (the call is answered
+// here). A terminate or reject from this device could end the call on the phone. meowcaller's EndLocally drops the call there
 // (its media, its state, a pending accept, so no later stanza for it) and fires OnEnd
 // with reason.
-func (l *Leg) endElsewhere(reason string) bool {
+func (l *Leg) EndLocally(reason string) bool {
 	l.endMu.Lock()
 	defer l.endMu.Unlock()
 	if l.ended() || !l.call.EndLocally(reason) {
@@ -358,10 +370,17 @@ func (l *Leg) ended() bool { return closed(l.done) }
 const PeerHungUp = "hung up by the peer"
 
 // remoteReason names meowcaller's end reason; a plain terminate carries none (seen on
-// morty: the caller hanging up gave "").
-func remoteReason(reason string) string {
-	if reason == "" {
+// morty: the caller hanging up gave ""). accepted_elsewhere (reported for a terminate and
+// an ended-shaped offer) is our own other device's answer unless we answered before.
+func (l *Leg) remoteReason(reason string) string {
+	l.mu.Lock()
+	answered := l.answered
+	l.mu.Unlock()
+	switch {
+	case reason == "":
 		return PeerHungUp
+	case reason == "accepted_elsewhere" && l.incoming && !answered:
+		return bridge.AnsweredElsewhere
 	}
 	return reason
 }

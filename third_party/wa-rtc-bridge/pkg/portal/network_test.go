@@ -27,13 +27,16 @@ func texts(n Network, prefix string) (all, groupTexts map[string]string) {
 		"setting_unreadable": n.noticeSettingUnreadable().text,
 		"sweep_failed":       n.noticeSweepFailed("why").text,
 		"sweeping":           n.noticeSweeping().text,
-		"usage":              replyUsage(prefix).text,
+		"usage":              n.replyUsage(prefix).text,
 	}, map[string]string{
 		"call_ended_group":      n.noticeGroupCallEnded(prefix).text,
 		"call_state_unreadable": replyCallState.text,
 		"group_calls_off":       replyGroupsOff.text,
 		"group_hint":            n.noticeGroupHint(prefix).text,
 		"group_ring":            n.replyGroupRing(),
+		"group_video_off":       replyGroupVideoOff(prefix).text,
+		"group_video_ring":      n.replyGroupVideoRing(),
+		"group_voice_ring":      n.replyGroupVoiceRing(prefix),
 		"in_element_call":       n.replyInElementCall(prefix).text,
 		"leave_hint":            groupLeaveHint,
 		"multi_off":             replyMultiOff.text,
@@ -42,21 +45,25 @@ func texts(n Network, prefix string) (all, groupTexts map[string]string) {
 		"roster_unreadable":     n.replyRoster().text,
 		"shared":                replyShared.text,
 		"too_large":             n.replyTooLarge(40, 31).text,
+		"video_no_group":        n.replyVideoNoGroup(prefix).text,
 	}
 }
 
-// waTexts are WhatsApp's texts, word for word as before the hub became neutral (SD77).
+// waTexts are WhatsApp's texts, word for word (SD77).
 var waTexts = map[string]string{
 	"busy":                  "Another WhatsApp call is active",
 	"call_ended":            "The WhatsApp call has already ended. To call back, start a new call in a minute",
-	"call_ended_group":      "The WhatsApp call has already ended. To call this WhatsApp group, leave the Element call, then send `!wa call`.",
-	"call_help":             "Call this chat on WhatsApp as a voice call: you get a voice ring here; answer it and WhatsApp rings the contact, or in a group chat its members (where group calls are switched on for you). For a video call to a contact, use the video call button.",
+	"call_ended_group":      "This WhatsApp call no longer rings here. To call this WhatsApp group, leave the Element call, then send `!wa call`.",
+	"call_help":             "Call this chat on WhatsApp as a voice call: you get a voice ring here; answer it and WhatsApp rings the contact, or in a group chat its members (where group calls are switched on for you). `video` calls a group with your camera (where group video is switched on). For a video call to a contact, use the video call button.",
 	"call_state_unreadable": "Could not read this room's Element call: try again in a few seconds",
 	"calls_help":            "Show or change how your WhatsApp calls are bridged: off, voice or video (the default).",
 	"calls_off":             `WhatsApp calls are off for you. To turn them on, send "!wa calls video".`,
 	"group_calls_off":       "Group calls are not switched on for your account on this bridge.",
 	"group_hint":            "Element's call button starts a call in Matrix only. To call this WhatsApp group, leave the Element call, then send `!wa call`.",
 	"group_ring":            "Answer the ring here to call this group on WhatsApp. Every member's phone rings.",
+	"group_video_off":       "Group video calls are not switched on yet on this bridge, so nobody was called. For a voice call, send `!wa call`.",
+	"group_video_ring":      "Answer the ring here to call this group on WhatsApp as a video call. Every member's phone rings.",
+	"group_voice_ring":      "Answer the ring here to call this group on WhatsApp. Every member's phone rings. It is a voice call and nobody sees your camera: video is off for you (`!wa calls voice`).",
 	"in_call":               "A WhatsApp call is already ringing or running in this chat: answer or join it",
 	"in_element_call":       "You are in this room's Element call. To call this WhatsApp group, leave the Element call, then send `!wa call`.",
 	"leave_hint":            "If you are still in the Element call, leave it.",
@@ -72,7 +79,8 @@ var waTexts = map[string]string{
 	"sweep_failed":          "Ending a WhatsApp call left over from a restart failed: why",
 	"sweeping":              "WhatsApp calls are cleaning up after a restart: try again in a few seconds",
 	"too_large":             "A WhatsApp group call rings at most 31 other members; this group has 40.",
-	"usage":                 "Usage: `!wa call`",
+	"usage":                 "Usage: `!wa call [video]`",
+	"video_no_group":        "`!wa call video` works only in a WhatsApp group's room. For a video call to this contact, use the video call button.",
 }
 
 func TestTexts(t *testing.T) {
@@ -95,7 +103,7 @@ func TestTexts(t *testing.T) {
 			t.Errorf("Signal's %s: %q", kind, got)
 		}
 		if want := strings.NewReplacer("WhatsApp", "Signal", "!wa ", "!signal ").Replace(waTexts[kind]); got != want &&
-			kind != "call_help" && kind != "not_portal" { // without their words on groups
+			kind != "call_help" && kind != "not_portal" && kind != "usage" { // without their words on groups
 			t.Errorf("Signal's %s:\n got %q\nwant %q", kind, got, want)
 		}
 	}
@@ -106,6 +114,9 @@ func TestTexts(t *testing.T) {
 	}
 	if got, want := all["not_portal"], "`!signal call` works only in a Signal chat's room (a contact's)"; got != want {
 		t.Errorf("Signal's not_portal %q, want %q", got, want)
+	}
+	if got, want := all["usage"], "Usage: `!signal call`"; got != want || sigNet.CallCommandArgs() != "" {
+		t.Errorf("Signal's usage %q, want %q; arguments %q", got, want, sigNet.CallCommandArgs())
 	}
 }
 

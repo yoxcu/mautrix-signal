@@ -77,7 +77,7 @@ func TestE2EGroup(t *testing.T) {
 		func(t *testing.T) { e.testGroupCall(t, x) })
 	t.Run("E5: bob's call.member in G: one hint, none for a refresh", func(t *testing.T) { e.testGroupHint(t, x) })
 	t.Run("E4: !wa call refused while bob is in G's call, not for alice's", func(t *testing.T) { e.testGroupInCall(t, x) })
-	t.Run("E5: a late answer gets already ended", func(t *testing.T) { e.testGroupLateAnswer(t, x) })
+	t.Run("E5: a late answer gets no longer rings here", func(t *testing.T) { e.testGroupLateAnswer(t, x) })
 	t.Run("E10: the far side ends; the next !wa call is refused", func(t *testing.T) { e.testGroupFarEnd(t, x) })
 	t.Run("E6: a refused offer (server:427)", func(t *testing.T) { e.testGroupRefused(t, x) })
 	t.Run("E6: a dial error naming a number and the group", func(t *testing.T) { e.testGroupDialError(t, x) })
@@ -519,7 +519,7 @@ func (e *e2eEnv) testGroupInCall(t *testing.T, x *e2eHub) {
 }
 
 // testGroupLateAnswer (E5): `!wa call`'s ring runs out; bob's call.member inside the
-// late-answer window gets the group's "already ended" instead of the hint; nothing dials.
+// late-answer window gets the group's "no longer rings here" instead of the hint; nothing dials.
 func (e *e2eEnv) testGroupLateAnswer(t *testing.T, x *e2eHub) {
 	g := e.rooms["G"]
 	x.h.t.ring, x.h.t.lateAnswer = 5*time.Second, LateAnswerWindow // read by the call's goroutine, started after this

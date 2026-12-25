@@ -365,7 +365,8 @@ func TestBelongsUntil(t *testing.T) {
 			Lost: now.Add(-30 * time.Second)}, now.Add(LateRejoinWindow)},
 	} {
 		got := h.belongsUntil(tc.out)
-		if tc.want.IsZero() != got.IsZero() || got.Sub(tc.want).Abs() > time.Second {
+		if tc.want.IsZero() != got.until.IsZero() || got.until.Sub(tc.want).Abs() > time.Second ||
+			got.rejoin != !tc.out.Lost.IsZero() {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -871,7 +872,7 @@ func TestBridgedExpires(t *testing.T) {
 	leg.end("hung up by the peer")
 	e.waitCallOver(roomA)
 	e.h.mu.Lock()
-	_, kept := e.h.bridged[bridgedCall{loginA, "CALL1"}]
+	_, kept := e.h.bridged[bridgedKey{loginA, "CALL1"}]
 	e.h.mu.Unlock()
 	if kept {
 		t.Error("the expired record was not dropped")

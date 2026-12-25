@@ -8,7 +8,6 @@ package waportal
 
 import (
 	"context"
-	"time"
 
 	"github.com/purpshell/meowcaller"
 	"github.com/rs/zerolog"
@@ -45,19 +44,31 @@ func Attach(h *portal.Hub, key any, lk portal.LoginKey, owner id.UserID, cli *wh
 	if err != nil {
 		return err
 	}
-	l := h.Attach(key, lk, owner, session{s})
-	s.OnIncomingCall(func(call *meowcaller.Call, at time.Time) {
-		h.Offer(context.Background(), l, portal.Offer{CallID: call.ID(), Peer: call.Peer().String(), Video: call.IsVideo(), At: at,
-			NewLeg: func(log zerolog.Logger) bridge.InboundLeg { return s.NewLeg(call, wa.DefaultRing, log) }})
-	})
+	attach(h, key, lk, owner, s)
 	log.Info().Msg("meowcaller attached")
 	return nil
+}
+
+// attach attaches s to h and hands its incoming calls over.
+func attach(h *portal.Hub, key any, lk portal.LoginKey, owner id.UserID, s *wa.Session) *portal.Login {
+	l := h.Attach(key, lk, owner, session{s})
+	s.OnIncomingCall(func(o wa.Offer) { h.Offer(context.Background(), l, offer(s, o)) })
+	return l
+}
+
+// offer is o, of s, for the hub: a group call rings in its group (D76).
+func offer(s *wa.Session, o wa.Offer) portal.Offer {
+	return portal.Offer{CallID: o.Call.ID(), Peer: o.Chat().String(), Video: o.Call.IsVideo(), At: o.At,
+		NewLeg: func(log zerolog.Logger) bridge.InboundLeg { return s.NewLeg(o.Call, wa.DefaultRing, log) }}
 }
 
 // session is a *wa.Session as a portal.Session.
 type session struct{ s *wa.Session }
 
-var _ portal.GroupSession = session{}
+var (
+	_ portal.GroupSession = session{}
+	_ portal.LocalEnder   = (*wa.Leg)(nil) // a group call we stop ringing for may be offered again (D76)
+)
 
 func (w session) Connected() bool { return w.s.WA.IsConnected() && w.s.WA.IsLoggedIn() }
 
@@ -91,9 +102,7 @@ func (w session) GroupCallTargets(ctx context.Context, group string) ([]string, 
 	return peers, nil
 }
 
-// DialGroup places a voice call: video is always false, as portal.Room's videoLimit allows
-// a group call none (m8-plan D48).
-func (w session) DialGroup(ctx context.Context, group string, targets []string, _ bool,
+func (w session) DialGroup(ctx context.Context, group string, targets []string, video bool,
 	log zerolog.Logger) (bridge.OutboundLeg, error) {
 	jid, err := parse(group)
 	if err != nil {
@@ -103,7 +112,7 @@ func (w session) DialGroup(ctx context.Context, group string, targets []string, 
 	if err != nil {
 		return nil, err
 	}
-	leg, err := w.s.DialGroup(ctx, jid, members, log)
+	leg, err := w.s.DialGroup(ctx, jid, members, video, log)
 	if err != nil {
 		return nil, err // as Dial's
 	}

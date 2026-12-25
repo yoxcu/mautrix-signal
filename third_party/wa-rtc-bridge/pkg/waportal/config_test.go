@@ -57,7 +57,10 @@ func TestConfig(t *testing.T) {
 		{"no pause during a hold", "calls:\n    enabled: true\n    hold_pause_media: false\n",
 			portal.Config{Enabled: true, RingRecipientWorkaround: true, RingRecipientPulse: portal.DefaultRingRecipientPulse}},
 		// m8-plan D65: the group switch is kept; a lone list item is one user.
-		{"group calls", "calls:\n    enabled: true\n    group_calls:\n        users: [\"@alice:hs\"]\n        multi: true\n",
+		{"group calls", "calls:\n    enabled: true\n    group_calls:\n        users: [\"@alice:hs\"]\n        multi: true\n        video: true\n",
+			portal.Config{Enabled: true, RingRecipientWorkaround: true, RingRecipientPulse: portal.DefaultRingRecipientPulse, HoldPauseMedia: true,
+				GroupCalls: portal.GroupCalls{Users: []id.UserID{"@alice:hs"}, Multi: true, Video: true}}},
+		{"group calls from before group video", "calls:\n    enabled: true\n    group_calls:\n        users: [\"@alice:hs\"]\n        multi: true\n",
 			portal.Config{Enabled: true, RingRecipientWorkaround: true, RingRecipientPulse: portal.DefaultRingRecipientPulse, HoldPauseMedia: true,
 				GroupCalls: portal.GroupCalls{Users: []id.UserID{"@alice:hs"}, Multi: true}}},
 	} {

@@ -83,8 +83,8 @@ type fakeCall struct {
 	sink        meowcaller.AudioSink        // the Leg's Receive
 	onState     func(meowcaller.VideoState) // the Leg's OnVideoState
 	sendErr     error
-	paused      bool          // SetMediaPaused's last
 	video       bool          // IsVideo
+	group       bool          // of more than the peer and us (mc's multiParty)
 	acceptErr   error         // AcceptVideo's
 	acceptBlock chan struct{} // non-nil: AcceptVideo waits until it is closed
 	stopBlock   chan struct{} // non-nil: StopVideo waits until it is closed, before it takes the lock
@@ -101,6 +101,7 @@ type fakeCall struct {
 	calls                                []string
 	localVideo, active, keyframeRequired bool
 	gate, sendGated                      bool // the engine's videoGate (our 11 waits), the sender's
+	paused                               bool // SetMediaPaused's last
 	packets                              []packet
 }
 
@@ -152,7 +153,18 @@ func (f *fakeCall) Receive(sink meowcaller.AudioSink) { f.sink = sink }
 func (f *fakeCall) OnParticipantAudio(fn func(meowcaller.ParticipantAudioFrame)) {
 	f.onVoice = fn
 }
-func (f *fakeCall) SetMediaPaused(paused bool) { f.paused = paused }
+
+// SetMediaPaused loses our video while paused, and asks at the end for the IDR an open
+// sender then waits for (mc's mediaResumed).
+func (f *fakeCall) SetMediaPaused(paused bool) {
+	f.mu.Lock()
+	ask := f.paused && !paused && f.active && !f.sendGated && f.keyframeRequired
+	f.paused = paused
+	f.mu.Unlock()
+	if ask {
+		f.onKeyframe()
+	}
+}
 func (f *fakeCall) AcceptVideo() error {
 	if f.acceptBlock != nil {
 		<-f.acceptBlock
@@ -206,6 +218,11 @@ func (f *fakeCall) RequestPeerKeyframe() error {
 	return f.keyframeErr
 }
 
+func (f *fakeCall) RequestParticipantKeyframe(ssrc uint32) error {
+	f.record(fmt.Sprintf("keyframe of %d", ssrc))
+	return f.keyframeErr
+}
+
 func (f *fakeCall) SendVideoWithDuration(au []byte, d time.Duration) error {
 	if f.block != nil {
 		<-f.block
@@ -216,6 +233,10 @@ func (f *fakeCall) SendVideoWithDuration(au []byte, d time.Duration) error {
 		return errors.New("meowcaller: call has no active video media")
 	}
 	key := rtp.AUHasIDR(au)
+	if f.paused {
+		f.keyframeRequired = true
+		return nil // lost, silently
+	}
 	if !f.active || f.sendGated || (f.keyframeRequired && !key) {
 		return nil // dropped, silently
 	}
@@ -251,8 +272,12 @@ func (f *fakeCall) pli() {
 }
 
 // peer4 is the phone's state 4: meowcaller announces our camera on itself and asks for
-// a key frame, then passes the state on.
+// a key frame, then passes the state on. In a group call it only passes a member's on.
 func (f *fakeCall) peer4() {
+	if f.group {
+		f.onState(meowcaller.VideoState{Raw: 4})
+		return
+	}
 	f.record("their 4: meowcaller's 1")
 	f.mu.Lock()
 	f.localVideo, f.gate = true, false
@@ -362,9 +387,9 @@ func TestLegReject(t *testing.T) {
 // with meowcaller's local end only, and afterwards nothing it does reaches meowcaller.
 // After our Answer it still ends while our <accept> waits for the caller's <mute_v2>;
 // once meowcaller sent that accept, or once the call ended, it changes nothing.
-func TestLegEndElsewhere(t *testing.T) {
+func TestLegEndLocally(t *testing.T) {
 	l, f := newFakeLeg()
-	if !l.endElsewhere(bridge.AnsweredElsewhere) {
+	if !l.EndLocally(bridge.AnsweredElsewhere) {
 		t.Fatal("a ringing call was not ended")
 	}
 	if !isDone(l) || l.EndReason() != bridge.AnsweredElsewhere {
@@ -377,7 +402,7 @@ func TestLegEndElsewhere(t *testing.T) {
 		t.Errorf("Reject after the end: %v", err)
 	}
 	l.Hangup("later")
-	if l.endElsewhere("again") {
+	if l.EndLocally("again") {
 		t.Error("ended twice")
 	}
 	if calls := f.got(); !slices.Equal(calls, []string{"end locally"}) || l.EndReason() != bridge.AnsweredElsewhere {
@@ -389,7 +414,7 @@ func TestLegEndElsewhere(t *testing.T) {
 	if err := l.Answer(); err != nil {
 		t.Fatal(err)
 	}
-	if !l.endElsewhere(bridge.AnsweredElsewhere) || !isDone(l) || l.EndReason() != bridge.AnsweredElsewhere {
+	if !l.EndLocally(bridge.AnsweredElsewhere) || !isDone(l) || l.EndReason() != bridge.AnsweredElsewhere {
 		t.Fatalf("answered, accept pending: done %v, reason %q", isDone(l), l.EndReason())
 	}
 	if calls := f.got(); !slices.Equal(calls, []string{"answer", "end locally"}) {
@@ -402,7 +427,7 @@ func TestLegEndElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.acceptSent = true
-	if l.endElsewhere(bridge.AnsweredElsewhere) || isDone(l) {
+	if l.EndLocally(bridge.AnsweredElsewhere) || isDone(l) {
 		t.Fatal("ended a call we accepted")
 	}
 	l.Hangup("bye") // still ours to end
@@ -412,7 +437,7 @@ func TestLegEndElsewhere(t *testing.T) {
 
 	l, f = newFakeLeg()
 	l.finish("timeout")
-	if l.endElsewhere(bridge.AnsweredElsewhere) || l.EndReason() != "timeout" || len(f.got()) != 0 {
+	if l.EndLocally(bridge.AnsweredElsewhere) || l.EndReason() != "timeout" || len(f.got()) != 0 {
 		t.Fatalf("after the end: reason %q, calls %q", l.EndReason(), f.got())
 	}
 }
@@ -420,11 +445,11 @@ func TestLegEndElsewhere(t *testing.T) {
 // A decline in Element while the phone's accept is being handled (AE-SF3): Reject waits
 // for the local end, sends nothing, and returns with Done closed and the end's reason, so
 // the bridge sees answered elsewhere, not its decline.
-func TestLegRejectDuringEndElsewhere(t *testing.T) {
+func TestLegRejectDuringEndLocally(t *testing.T) {
 	l, f := newFakeLeg()
 	f.endIn, f.endBlock = make(chan struct{}), make(chan struct{})
 	ended := make(chan bool)
-	go func() { ended <- l.endElsewhere(bridge.AnsweredElsewhere) }()
+	go func() { ended <- l.EndLocally(bridge.AnsweredElsewhere) }()
 	<-f.endIn
 	rejected := make(chan error)
 	go func() { rejected <- l.Reject() }()
@@ -475,12 +500,29 @@ func TestLegPlay(t *testing.T) {
 	}
 }
 
+// A terminate's accepted_elsewhere is our own other device's answer of an incoming call,
+// but not once we answered (Answer was called), nor in a call we placed.
 func TestRemoteReason(t *testing.T) {
-	if got := remoteReason(""); got != PeerHungUp {
-		t.Fatalf(`remoteReason("") = %q`, got)
-	}
-	if got := remoteReason("timeout"); got != "timeout" {
-		t.Fatalf(`remoteReason("timeout") = %q`, got)
+	for _, c := range []struct {
+		incoming, answered bool
+		reason, want       string
+	}{
+		{true, false, "", PeerHungUp},
+		{true, false, "timeout", "timeout"},
+		{true, false, "accepted_elsewhere", bridge.AnsweredElsewhere},
+		{true, true, "accepted_elsewhere", "accepted_elsewhere"},
+		{false, false, "accepted_elsewhere", "accepted_elsewhere"},
+	} {
+		l, _ := newFakeLeg()
+		l.incoming = c.incoming
+		if c.answered {
+			if err := l.Answer(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := l.remoteReason(c.reason); got != c.want {
+			t.Errorf("%+v: %q", c, got)
+		}
 	}
 }
 

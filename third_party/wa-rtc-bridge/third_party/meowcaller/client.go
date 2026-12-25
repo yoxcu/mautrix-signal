@@ -216,6 +216,16 @@ func (s groupSelf) has(identities ...types.JID) bool {
 	return false
 }
 
+// ownOtherDevice reports whether jid is a device of our account other than this one.
+func (c *Client) ownOtherDevice(jid types.JID) bool {
+	for _, own := range c.groupSelfJIDs() {
+		if !own.IsEmpty() && jid.User == own.User && jid.Server == own.Server && jid.Device != own.Device {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) groupSelfJIDs() []types.JID {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/c52f804a98140e46516e91a9d2495f174f894a2a/datasheets/api-initial-group-call.md#L108-L115
 	if c.ownGroupJIDs == nil {

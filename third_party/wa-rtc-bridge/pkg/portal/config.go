@@ -28,15 +28,21 @@ type Config struct {
 	GroupCalls GroupCalls `yaml:"group_calls"`
 }
 
-// GroupCalls is who may call groups from their group portals, and how far
-// (m8-plan D65): `call` there, the call button's hint and the call power levels.
+// GroupCalls is who has group calls in their group portals, and how far (m8-plan
+// D65): `call` there, the ring of a call that someone else starts (D76), the call button's
+// hint and the call power levels.
 type GroupCalls struct {
 	// Users are the Matrix users whose logins may; empty = none, and group portals behave
 	// as without calls.
 	Users []id.UserID `yaml:"users"`
-	// Multi allows groups with 2 to 31 other members too (a group call); false
-	// = only groups with one other member, called 1:1 (D51).
+	// Multi allows groups with 2 to 31 other members too (a group call), and the
+	// calls others start in a group; false = only groups with one other member, called 1:1
+	// (D51), whose calls ring in the contact's chat.
 	Multi bool `yaml:"multi"`
+	// Video allows video to the groups Users and Multi allow: `call video`, a video call
+	// with your camera (m8b-plan 4.1), and the members' cameras on their tiles in every group
+	// call (4.2); false = group calls are voice calls.
+	Video bool `yaml:"video"`
 }
 
 // DefaultRingRecipientPulse is ExampleRingRecipient's ring_recipient_pulse (a test keeps the two
@@ -67,6 +73,7 @@ func UpgradeConfig(h up.Helper) {
 	h.Copy(up.Bool, "calls", "hold_pause_media")
 	h.Copy(up.List, "calls", "group_calls", "users")
 	h.Copy(up.Bool, "calls", "group_calls", "multi")
+	h.Copy(up.Bool, "calls", "group_calls", "video")
 	if h.GetBaseNode("calls") != nil { // the blank line above the block; yaml drops it otherwise
 		h.AddSpaceBeforeComment("calls")
 	}
