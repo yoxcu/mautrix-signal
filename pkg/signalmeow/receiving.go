@@ -424,6 +424,15 @@ func parseReceivedTimestamp(headers []string) uint64 { // calls
 	return 0
 }
 
+// noticeCallID is the ID of the call an *events.Call is about: the offer's if
+// there is one, as for IsRinging, else the hangup's.
+func noticeCallID(msg *signalpb.CallMessage) uint64 { // calls
+	if msg.GetOffer() != nil {
+		return msg.GetOffer().GetId()
+	}
+	return msg.GetHangup().GetId()
+}
+
 // TODO: we should split this up into multiple functions
 func (cli *Client) handleDecryptedResult(
 	ctx context.Context,
@@ -694,6 +703,7 @@ func (cli *Client) handleDecryptedResult(
 				// CallMessage doesn't have its own timestamp, use one from the envelope
 				Timestamp: envelope.GetClientTimestamp(),
 				IsRinging: content.CallMessage.Offer != nil,
+				CallID:    noticeCallID(content.CallMessage), // calls
 			}) && handlerSuccess // calls
 		}
 	case *signalpb.Content_DecryptionErrorMessage:

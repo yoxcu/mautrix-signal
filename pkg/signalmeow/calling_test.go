@@ -17,13 +17,21 @@
 package signalmeow
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.mau.fi/util/dbutil"
+	_ "go.mau.fi/util/dbutil/litestream" // the sqlite3-fk-wal driver
+	"google.golang.org/protobuf/proto"
 
+	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
+	"go.mau.fi/mautrix-signal/pkg/signalmeow/store"
 )
 
 func TestParseReceivedTimestamp(t *testing.T) {
@@ -93,4 +101,40 @@ func TestCallingRelayJSON(t *testing.T) {
 	}, resp.Relays[0])
 	assert.Equal(t, "", resp.Relays[1].Hostname)
 	assert.Equal(t, int64(3600), resp.Relays[1].TTL)
+}
+
+func TestNoticeCallID(t *testing.T) {
+	offer := &signalpb.CallMessage_Offer{Id: proto.Uint64(1)}
+	hangup := &signalpb.CallMessage_Hangup{Id: proto.Uint64(2)}
+	assert.Equal(t, uint64(1), noticeCallID(&signalpb.CallMessage{Offer: offer}))
+	assert.Equal(t, uint64(2), noticeCallID(&signalpb.CallMessage{Hangup: hangup}))
+	assert.Equal(t, uint64(1), noticeCallID(&signalpb.CallMessage{Offer: offer, Hangup: hangup}))
+}
+
+// TestCallMessagesAreNotCached: a retry request finds a text that was sent, but never a
+// call message. Nothing is sent here: the client is not connected.
+func TestCallMessagesAreNotCached(t *testing.T) {
+	ctx := context.Background()
+	db, err := dbutil.NewWithDialect(":memory:", "sqlite3-fk-wal")
+	require.NoError(t, err)
+	db.RawDB.SetMaxOpenConns(1)
+	defer db.Close()
+	container := store.NewStore(db, dbutil.NoopLogger)
+	require.NoError(t, container.Upgrade(ctx))
+	identity, err := libsignalgo.GenerateIdentityKeyPair()
+	require.NoError(t, err)
+	data := &store.DeviceData{ACIIdentityKeyPair: identity, PNIIdentityKeyPair: identity, ACI: uuid.New(), PNI: uuid.New(), DeviceID: 2}
+	require.NoError(t, container.PutDevice(ctx, data))
+	device, err := container.DeviceByACI(ctx, data.ACI)
+	require.NoError(t, err)
+	cli := NewClient(device, zerolog.Nop(), nil)
+	peer := libsignalgo.NewACIServiceID(uuid.New())
+	cached := func(content *signalpb.Content) bool {
+		before := cli.sendCache.Size()
+		require.False(t, cli.SendMessage(ctx, peer, content).WasSuccessful)
+		return cli.sendCache.Size() > before
+	}
+	assert.True(t, cached(WrapDataMessage(&signalpb.DataMessage{Timestamp: proto.Uint64(currentMessageTimestamp()), Body: proto.String("hi")})))
+	assert.False(t, cached(&signalpb.Content{Content: &signalpb.Content_CallMessage{CallMessage: &signalpb.CallMessage{
+		Offer: &signalpb.CallMessage_Offer{Id: proto.Uint64(1)}}}}))
 }

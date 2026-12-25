@@ -817,7 +817,12 @@ func (cli *Client) SendMessage(ctx context.Context, recipientID libsignalgo.Serv
 		}
 	}
 
-	cli.addSendCache(recipientID, "", messageTimestamp, content)
+	// calls: a retry request must not bring back an old call message, least of all an
+	// offer: it would ring long after the call, as the server gives it a new timestamp.
+	// They would also push texts out of the cache.
+	if content.GetCallMessage() == nil {
+		cli.addSendCache(recipientID, "", messageTimestamp, content)
+	}
 	// Send to the recipient
 	sentUnidentified, err := cli.sendContent(ctx, recipientID, messageTimestamp, content, 0, true, nil, nil)
 	if err != nil {

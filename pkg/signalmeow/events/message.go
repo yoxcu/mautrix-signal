@@ -82,6 +82,9 @@ type Call struct {
 	Info      MessageInfo
 	Timestamp uint64
 	IsRinging bool
+	// CallID is the offer's or hangup's call ID, so that a call layer can tell
+	// whether the notice is about a call it handles.
+	CallID uint64 // calls
 }
 
 // CallMessage is every call message (offer, answer, ICE, busy, hangup or
