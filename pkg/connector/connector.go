@@ -45,6 +45,7 @@ type SignalConnector struct {
 	Store   *store.Container
 	Bridge  *bridgev2.Bridge
 	Config  SignalConfig
+	calls   *callHub // wa-rtc-bridge
 
 	lastTxnTS     int64
 	lastTxnTSLock sync.Mutex
@@ -72,6 +73,7 @@ func (s *SignalConnector) Init(bridge *bridgev2.Bridge) {
 	s.MsgConv.LocationFormat = s.Config.LocationFormat
 	s.MsgConv.ExtEvPolls = s.Config.ExtEvPolls
 	bridge.Commands.(*commands.Processor).AddHandlers(CmdDiscardSenderKey)
+	s.initCalls() // wa-rtc-bridge
 }
 
 func (s *SignalConnector) SetMaxFileSize(maxSize int64) {
@@ -136,6 +138,7 @@ func (s *SignalConnector) LoadUserLogin(ctx context.Context, login *bridgev2.Use
 			time.Since(login.Metadata.(*signalid.UserLoginMetadata).LastContactSync.Time) > 3*24*time.Hour
 	}
 	login.Client = sc
+	s.attachCalls(sc) // wa-rtc-bridge
 	return nil
 }
 

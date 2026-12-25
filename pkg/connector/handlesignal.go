@@ -65,9 +65,9 @@ func (s *SignalClient) handleSignalEvent(rawEvt events.SignalEvent) bool {
 	case *events.MessageRequestResponse:
 		return s.handleSignalMessageRequestResponse(evt)
 	case *events.Call:
-		return s.Main.Bridge.QueueRemoteEvent(s.UserLogin, s.wrapCallEvent(evt)).Success
-	case *events.CallMessage: // calls
-		// For a call layer; the notice comes from *events.Call.
+		return s.calls.Bridged(evt.CallID) || s.Main.Bridge.QueueRemoteEvent(s.UserLogin, s.wrapCallEvent(evt)).Success // wa-rtc-bridge
+	case *events.CallMessage: // wa-rtc-bridge
+		s.calls.Handle(evt) // wa-rtc-bridge
 	case *events.ContactList:
 		s.handleSignalContactList(evt)
 	case *events.ACIFound:

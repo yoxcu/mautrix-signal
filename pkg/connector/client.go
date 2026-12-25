@@ -43,6 +43,7 @@ type SignalClient struct {
 	recentMessageRooms *exsync.RingBuffer[networkid.MessageID, networkid.PortalKey]
 	queueEmptyWaiter   *exsync.Event
 	cancelChatSync     atomic.Pointer[context.CancelFunc]
+	calls              *callSession // wa-rtc-bridge
 }
 
 var (
@@ -91,6 +92,7 @@ func (s *SignalClient) LogoutRemote(ctx context.Context) {
 	if s.Client == nil {
 		return
 	}
+	s.calls.Close() // wa-rtc-bridge
 	s.stopChatSync()
 	err := s.Client.Unlink(ctx)
 	if err != nil {
@@ -133,6 +135,7 @@ func (s *SignalClient) bridgeStateLoop(statusChan <-chan signalmeow.SignalConnec
 		}
 
 		err := connectionStatus.Err
+		s.calls.SetConnected(connectionStatus.Event == signalmeow.SignalConnectionEventConnected) // wa-rtc-bridge
 		switch connectionStatus.Event {
 		case signalmeow.SignalConnectionEventConnected:
 			s.UserLogin.Log.Debug().Msg("Sending Connected BridgeState")
@@ -290,6 +293,7 @@ func (s *SignalClient) Disconnect() {
 	if s.Client == nil {
 		return
 	}
+	s.calls.Close() // wa-rtc-bridge
 	s.stopChatSync()
 	err := s.Client.StopReceiveLoops()
 	if err != nil {
