@@ -1130,9 +1130,11 @@ func testStranger(t *testing.T, w *world, _ *room) {
 	}
 	call()
 	r := w.room(t, w.stranger)
+	time.Sleep(2 * time.Second) // the new room's own events
+	second := time.Now()
 	call()
 	r.expect(t, at, 10*time.Second, append(upstreamPair, upstreamPair...)...)
-	r.quiet(t, at)
+	r.quiet(t, second)
 	w.portal(t, w.stranger)
 	time.Sleep(2 * time.Second)
 	at = time.Now()
@@ -1141,6 +1143,7 @@ func testStranger(t *testing.T, w *world, _ *room) {
 	await(t, "the answer that a stranger does not get", c.Connected())
 	c.Hangup("done")
 	r.waitGone(t, 10*time.Second)
+	time.Sleep(portal.LateAnswerWindow) // else bob's next join there is an answer that came too late
 }
 
 func testSecondContact(t *testing.T, w *world, r *room) {
