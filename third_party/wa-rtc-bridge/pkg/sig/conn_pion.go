@@ -77,6 +77,8 @@ type pionConn struct {
 	data      dataMessage
 	dataCount uint32
 
+	watch *iceWatch
+
 	started  atomic.Bool // start ran
 	media    atomic.Bool // the accept: audio flows both ways
 	closed   atomic.Bool
@@ -111,11 +113,12 @@ func newPionConn(cc connConfig) (connection, error) {
 			return nil, err
 		}
 	}
-	agent, err := newAgent(cc)
+	watch := newICEWatch()
+	agent, err := newAgent(cc, &watch.sends)
 	if err != nil {
 		return nil, err
 	}
-	p := &pionConn{cc: cc, log: cc.log, agent: agent, key: key, reorder: media.NewReorder(audioLatency, audioWindow)}
+	p := &pionConn{cc: cc, log: cc.log, agent: agent, key: key, watch: watch, reorder: media.NewReorder(audioLatency, audioWindow)}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	if p.stream, err = media.NewOpusStream(cc.audioOut); err != nil {
 		_ = agent.Close()
@@ -143,6 +146,7 @@ func newPionConn(cc connConfig) (connection, error) {
 		agent.OnCandidate(func(c ice.Candidate) {
 			defer guard.Recover(p.log, p.panicked)
 			if c != nil && !p.closed.Load() {
+				p.watch.local(c)
 				p.log.Debug().Str("type", candidateKind(c)).Msg("signal local candidate")
 				cc.events(connEvent{kind: evCandidate, opaque: marshalCandidate(c)})
 			}
@@ -150,6 +154,7 @@ func newPionConn(cc connConfig) (connection, error) {
 		agent.OnConnectionStateChange(func(s ice.ConnectionState) {
 			defer guard.Recover(p.log, p.panicked)
 			if st := mapICEState(s); st != 0 && st != iceClosed && !p.closed.Load() {
+				p.iceChanged(st)
 				cc.events(connEvent{kind: evICE, state: st})
 			}
 		}),
@@ -217,6 +222,7 @@ func (p *pionConn) start(remote ConnParams, peer IdentityKey) error {
 	p.started.Store(true)
 	p.spawn(p.readLoop)
 	p.spawn(p.resendData)
+	p.spawn(p.watchPairs)
 	return nil
 }
 
@@ -236,6 +242,7 @@ func (p *pionConn) addRemote(c Candidate) error {
 	if err != nil {
 		return err
 	}
+	p.watch.remote(pc)
 	return p.agent.AddRemoteCandidate(pc)
 }
 
@@ -284,6 +291,7 @@ func (p *pionConn) close() {
 		return
 	}
 	p.cancel()
+	p.watch.stop()
 	// Graceful: it waits for pion's callback goroutines, which never block on a call
 	// that takes no more input.
 	if err := p.agent.GracefulClose(); err != nil {

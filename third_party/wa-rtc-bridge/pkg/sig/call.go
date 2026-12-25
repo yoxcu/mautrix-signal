@@ -528,6 +528,7 @@ func (c *Call) remoteICE(from DeviceID, updates [][]byte) {
 	if c.state == stEnded {
 		return
 	}
+	c.log.Info().Uint32("from_device", uint32(from)).Int("n", len(updates)).Strs("types", ICEKinds(updates)).Msg("signal ICE candidates received")
 	if c.outgoing {
 		c.dialICE(from, updates)
 		return
