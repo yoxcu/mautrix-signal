@@ -222,6 +222,9 @@ func (w *world) edit(t *testing.T, f func(config obj)) {
 // start starts the bridge and waits until it is connected, with calls on also until it has relays.
 func (w *world) start(t *testing.T, calls bool) {
 	t.Helper()
+	if w.proc != nil && w.proc.ProcessState == nil {
+		t.Fatal("the bridge still runs: with -run, name the step that stops it too")
+	}
 	logged, relays := len(w.log()), w.relayRequests()
 	f := must(os.OpenFile(w.path("bridge.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600))
 	defer f.Close()
