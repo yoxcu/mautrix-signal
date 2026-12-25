@@ -79,10 +79,10 @@ signal ws PUT /v1/messages/0a0a0a0a-0000-4000-8000-00000000000a devices [1] onli
 signal ws PUT /v1/messages/0b0b0b0b-0000-4000-8000-00000000000b devices [1] online false urgent true
 == our typing
 signal send 0b0b0b0b-0000-4000-8000-00000000000b {"Content":{"TypingMessage":{"timestamp":TIME,"action":0}}}
-signal ws PUT /v1/messages/0b0b0b0b-0000-4000-8000-00000000000b devices [1] online false urgent false
+signal ws PUT /v1/messages/0b0b0b0b-0000-4000-8000-00000000000b devices [1] online true urgent false
 == our typing stopped
 signal send 0b0b0b0b-0000-4000-8000-00000000000b {"Content":{"TypingMessage":{"timestamp":TIME,"action":1}}}
-signal ws PUT /v1/messages/0b0b0b0b-0000-4000-8000-00000000000b devices [1] online false urgent false
+signal ws PUT /v1/messages/0b0b0b0b-0000-4000-8000-00000000000b devices [1] online true urgent false
 == their receipts
 matrix POST /v3/rooms/%211e98e2bc25e8:example.com/read_markers as @signal_0b0b0b0b-0000-4000-8000-00000000000b:example.com {"m.read":"$c288ab3f1bac","com.beeper.read.extra":{"ts":TIME}}
 == our read receipt
