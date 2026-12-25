@@ -58,23 +58,26 @@ func TestFlushFullQueue(t *testing.T) {
 	})
 }
 
+// Whether the endpoint still handles the marker before a close is chance: over many closes
+// both happen, and Flush never hangs.
 func TestFlushClose(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t, defaultTimers)
-		h.ep.OnIncoming(func(*Call) { time.Sleep(time.Second) })
-		h.ep.Receive(fromAlice(1), offerMsg(1))
-		res := make(chan error, 1)
-		go func() { res <- h.ep.Flush(context.Background()) }()
-		synctest.Wait()
-		h.ep.Close()
-		// The marker may still have been handled before the close.
-		if err := <-res; err != nil && !errors.Is(err, errEndpointClosed) {
-			t.Fatal(err)
-		}
-		if err := h.ep.Flush(context.Background()); !errors.Is(err, errEndpointClosed) {
-			t.Fatalf("closed: %v", err)
-		}
-	})
+	for range 40 {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarnessLog(t, defaultTimers, zerolog.Nop())
+			h.ep.OnIncoming(func(*Call) { time.Sleep(time.Second) })
+			h.ep.Receive(fromAlice(1), offerMsg(1))
+			res := make(chan error, 1)
+			go func() { res <- h.ep.Flush(context.Background()) }()
+			synctest.Wait()
+			h.ep.Close()
+			if err := <-res; err != nil && !errors.Is(err, errEndpointClosed) {
+				t.Fatal(err)
+			}
+			if err := h.ep.Flush(context.Background()); !errors.Is(err, errEndpointClosed) {
+				t.Fatalf("closed: %v", err)
+			}
+		})
+	}
 }
 
 // A panic while a message is handled ends that message's call only.
