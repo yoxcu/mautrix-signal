@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func init() {
 		middle: func(t *testing.T, b *testBridge) {
 			b.media(t)
 			b.calls(t, "video")
-			c := b.answered(t, b.portalRoom(t, aciPeer), b.caller(t, b.peer), true)
+			c := b.answered(t, b.portalRoom(t, aciPeer), b.peer.app(t), true)
 			c.Hangup("done")
 			b.eventually(t, "the end notice", func() bool { return len(b.notices(b.portalRoom(t, aciPeer))) > 0 })
 			b.leave(b.portalRoom(t, aciPeer))
@@ -106,18 +107,7 @@ func (b *testBridge) media(t testing.TB) {
 		return err == nil
 	})
 
-	pc := must(net.ListenPacket("udp4", "127.0.0.1:0"))
-	relay := must(turn.NewServer(turn.ServerConfig{Realm: "test", AuthHandler: func(ra *turn.RequestAttributes) (string, []byte, bool) {
-		return ra.Username, turn.GenerateAuthKey(ra.Username, "test", "p"), true
-	}, PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: pc,
-		RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{RelayAddress: hostIP(t), Address: "0.0.0.0"}}}}))
-	t.Cleanup(func() { _ = relay.Close() })
-
-	b.signal.mu.Lock()
-	b.signal.relays = func() (uint32, string) {
-		return 200, fmt.Sprintf(`{"relays":[{"username":"u","password":"p","ttl":86400,"urls":["turn:%s"]}]}`, pc.LocalAddr())
-	}
-	b.signal.mu.Unlock()
+	b.signal.turn(t)
 	b.hs.mu.Lock()
 	b.hs.sfu = func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -138,6 +128,42 @@ func (b *testBridge) media(t testing.TB) {
 	b.hs.mu.Unlock()
 }
 
+// lossyConn is the TURN server's socket; while down, nothing gets through.
+type lossyConn struct {
+	net.PacketConn
+	down atomic.Bool
+}
+
+func (c *lossyConn) ReadFrom(p []byte) (n int, from net.Addr, err error) {
+	for n, from, err = c.PacketConn.ReadFrom(p); err == nil && c.down.Load(); n, from, err = c.PacketConn.ReadFrom(p) {
+	}
+	return
+}
+
+func (c *lossyConn) WriteTo(p []byte, to net.Addr) (int, error) {
+	if c.down.Load() {
+		return len(p), nil
+	}
+	return c.PacketConn.WriteTo(p, to)
+}
+
+// turn starts a TURN server and makes it Signal's relays.
+func (s *fakeSignal) turn(t testing.TB) *lossyConn {
+	t.Helper()
+	pc := &lossyConn{PacketConn: must(net.ListenPacket("udp4", "127.0.0.1:0"))}
+	relay := must(turn.NewServer(turn.ServerConfig{Realm: "test", AuthHandler: func(ra *turn.RequestAttributes) (string, []byte, bool) {
+		return ra.Username, turn.GenerateAuthKey(ra.Username, "test", "p"), true
+	}, PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: pc,
+		RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{RelayAddress: hostIP(t), Address: "0.0.0.0"}}}}))
+	t.Cleanup(func() { _ = relay.Close() })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.relays = func() (uint32, string) {
+		return 200, fmt.Sprintf(`{"relays":[{"username":"u","password":"p","ttl":86400,"urls":["turn:%s"]}]}`, pc.LocalAddr())
+	}
+	return pc
+}
+
 // hostIP is an address of this host other than loopback, which ICE leaves out.
 func hostIP(t testing.TB) net.IP {
 	for _, a := range must(net.InterfaceAddrs()) {
@@ -155,7 +181,8 @@ type signalCaller struct {
 	incoming chan *sig.Call
 }
 
-func (b *testBridge) caller(t testing.TB, p *signalPeer) *signalCaller {
+// app is the peer's call half.
+func (p *signalPeer) app(t testing.TB) *signalCaller {
 	t.Helper()
 	client := signalcalls.NewClient(p.Client, zerolog.Nop())
 	ep := must(sig.NewEndpoint(sig.Config{Device: sig.DeviceID(p.Store.DeviceID), Identity: must(client.OwnIdentity()),
@@ -243,7 +270,7 @@ func TestE2EIncoming(t *testing.T) {
 	b.media(t)
 	room := b.portalWith(t, b.peer)
 	b.calls(t, "video")
-	c := b.answered(t, room, b.caller(t, b.peer), true)
+	c := b.answered(t, room, b.peer.app(t), true)
 	if ring := b.hs.events(room, ringType)[0]; ring.Sender != testGhost(aciPeer) || !strings.Contains(string(ring.Content.VeryRaw), string(testOwner)) {
 		t.Errorf("%s rings: %s", ring.Sender, ring.Content.VeryRaw)
 	}
@@ -287,7 +314,7 @@ func TestE2EOutgoing(t *testing.T) {
 	b.media(t)
 	room := b.portalWith(t, b.peer)
 	b.calls(t, "video")
-	contact := b.caller(t, b.peer)
+	contact := b.peer.app(t)
 
 	t.Run("answered", func(t *testing.T) {
 		b.phone.mu.Lock()
@@ -385,7 +412,7 @@ func TestE2ELoggedOut(t *testing.T) {
 	b.media(t)
 	room := b.portalWith(t, b.peer)
 	b.calls(t, "video")
-	c := b.answered(t, room, b.caller(t, b.peer), false)
+	c := b.answered(t, room, b.peer.app(t), false)
 	n := len(b.notices(room))
 	if err := b.client().Client.ClearKeysAndDisconnect(t.Context()); err != nil {
 		t.Log(err)
@@ -432,7 +459,7 @@ func TestE2ETwoLogins(t *testing.T) {
 	// With their own calls on, both have one.
 	b.conn.calls.Command(t.Context(), alice, []string{"voice"})
 	b.eventually(t, "alice's calls", callee.calls.Connected)
-	contact, stranger := b.caller(t, b.peer), b.caller(t, b.stranger)
+	contact, stranger := b.peer.app(t), b.stranger.app(t)
 	ours := b.portalWith(t, b.peer)
 	b.answered(t, ours, contact, false)
 	b.peer.text(t, "still here")
