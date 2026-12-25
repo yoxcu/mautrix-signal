@@ -41,6 +41,7 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 
 	"wa-rtc-bridge/pkg/bridge"
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/media"
 	"wa-rtc-bridge/pkg/portal"
 	"wa-rtc-bridge/pkg/sig"
@@ -464,10 +465,43 @@ func TestHandlePanic(t *testing.T) {
 		if !looked || s.Bridged(1) || s.Bridged(2) {
 			t.Error("calls do not go on after a panic")
 		}
-		if l := e.logs.String(); strings.Count(l, "panic in call handling") != 2 || strings.Contains(l, "secret") {
+		if l := e.logs.String(); strings.Count(l, "panic in call code") != 2 || strings.Contains(l, "secret") {
 			t.Errorf("log:\n%s", l)
 		}
 	})
+}
+
+// A panic on a goroutine of the glue's costs one call or one request, not the bridge (SD82).
+func TestGluePanic(t *testing.T) {
+	opaque, e, labels := offerOpaque(t), newEnv(t), make(chan struct{}, 2)
+	s := attach(e.hub, &fakeClient{}, ourDev, ident(0x0a), Options{Login: loginA, Owner: owner,
+		Label: func(context.Context, uuid.UUID) string { labels <- struct{}{}; panic("secret " + peerACI.String()) }}, e.log)
+	s.SetConnected(true)
+	e.calls("video")
+	waitFor(t, "the relays", s.Connected)
+	for id := range uint64(2) { // the second one finds the login free
+		s.Handle(callMsg(offer(id+1, opaque)))
+		select {
+		case <-labels:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("call %d did not get as far as the label", id+1)
+		}
+		s.Handle(callMsg(hangup(id+1, signalpb.CallMessage_Hangup_HANGUP_NORMAL)))
+		waitFor(t, "the call to be over", func() bool { return strings.Count(e.logs.String(), "panic in call code") == int(id+1) })
+		time.Sleep(50 * time.Millisecond) // the rest of the recovery
+	}
+	s.syncAnswered(nil, false)
+	start := time.Now()
+	s.Close()
+	if d := time.Since(start); d > portal.DetachTimeout { // the endpoint alone may take closeTimeout
+		t.Errorf("Close took %v: the hub waits for a call that is gone", d)
+	}
+	if strings.Contains(e.logs.String(), "secret") {
+		t.Error("the log has the panic's value")
+	}
+	if _, err := (&Client{}).Relays(t.Context()); !errors.Is(err, guard.ErrPanic) {
+		t.Errorf("Relays: %v", err)
+	}
 }
 
 // Dial's refusals, before anything is sent.

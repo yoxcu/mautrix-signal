@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/logid"
 	"wa-rtc-bridge/pkg/media"
 )
@@ -136,7 +137,8 @@ const relayRetry = time.Minute
 // returns after ctx ended sets nothing.
 func (e *Endpoint) RefreshServers(ctx context.Context, every time.Duration,
 	fetch func(context.Context) ([]ICEServer, error)) (done <-chan struct{}, err error) {
-	update := func() error {
+	update := func() (err error) {
+		defer guard.Recover(e.log, func() { err = guard.ErrPanic })
 		servers, err := fetch(ctx)
 		if err = cmp.Or(err, ctx.Err()); err == nil {
 			e.SetICEServers(servers)
@@ -289,14 +291,11 @@ func (e *Endpoint) callEnded(c *Call) {
 // handleGuarded is handle, whose panic ends only the message's call: the endpoint may share
 // its process with a text bridge, to which the message would come again after a restart.
 func (e *Endpoint) handleGuarded(r received, m Message) {
-	defer func() {
-		if p := recover(); p != nil {
-			LogPanic(e.log.With().Stringer("call", m.CallID).Logger(), p)
-			if c := e.calls[m.CallID]; c != nil {
-				c.exec(c.fail)
-			}
+	defer guard.Recover(e.log.With().Stringer("call", m.CallID).Logger(), func() {
+		if c := e.calls[m.CallID]; c != nil {
+			c.exec(c.fail)
 		}
-	}()
+	})
 	e.handle(r, m)
 }
 

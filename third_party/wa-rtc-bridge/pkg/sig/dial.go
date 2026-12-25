@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"wa-rtc-bridge/pkg/guard"
 )
 
 // The caller's limits (SD58, SD60).
@@ -229,7 +231,10 @@ func (c *Call) dropLeg(l *leg) {
 	if l == c.infoLeg {
 		c.infoLeg = nil
 	}
-	c.closing.Go(l.conn.close)
+	c.closing.Go(func() {
+		defer guard.Recover(c.log, nil)
+		l.conn.close()
+	})
 }
 
 // deviceFailed ends the call before the accept once no answering device has a connection

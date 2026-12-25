@@ -122,7 +122,7 @@ func TestPanicEndsTheCall(t *testing.T) {
 			t.Fatal(err)
 		}
 		notEnded(t, good)
-		if s := logs.String(); strings.Count(s, "signal panic in call handling") != 2 || strings.Contains(s, "secret") || strings.Contains(s, alice.ACI) {
+		if s := logs.String(); strings.Count(s, "panic in call code") != 2 || strings.Contains(s, "secret") || strings.Contains(s, alice.ACI) {
 			t.Fatalf("log:\n%s", s)
 		}
 	})

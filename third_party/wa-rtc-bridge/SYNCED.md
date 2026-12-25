@@ -1,7 +1,7 @@
 # Synced wa-rtc-bridge
 
-- Source: wa-rtc-bridge commit `47a75f77cc85ec8edbd5d3ef2737927f355d6281`
-- Date: 2026-12-25T04:25:28Z
-- Tree: sha256 `95d41d790c7f612b3b3d2c412403ac73fcd5e8ce737666917561c82a51ef06be` (every file here except SYNCED.md; `tree_hash` in scripts/fork-check.sh)
+- Source: wa-rtc-bridge commit `a5af8a9b8a97530ba672ac4806805bd9f52de50f`
+- Date: 2026-12-25T07:04:26Z
+- Tree: sha256 `aa6f86ba85c0c120a152969f828cc89f681a6932e196d2c6c0284778716b73f7` (every file here except SYNCED.md; `tree_hash` in scripts/fork-check.sh)
 - Contents: go.mod, go.sum, LICENSE, pkg/, third_party/meowcaller/ (git-visible files only).
 - Do not edit here (m5-plan P5): fix it in wa-rtc-bridge, then re-run its `scripts/sync-fork.sh`.

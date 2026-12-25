@@ -36,6 +36,7 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 
 	"wa-rtc-bridge/pkg/bridge"
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/logid"
 	"wa-rtc-bridge/pkg/portal"
 	"wa-rtc-bridge/pkg/sig"
@@ -190,6 +191,7 @@ func (s *Session) SetCallsOn(l *portal.Login, on bool) {
 	s.refreshed = done
 	go func() {
 		defer close(done)
+		defer guard.Recover(s.log, nil)
 		if before != nil {
 			<-before // it clears the relays
 		}
@@ -233,11 +235,7 @@ func (s *Session) Handle(evt *events.CallMessage) {
 	}
 	// The message is acknowledged only after this returns: a panic would come back with it
 	// at every start of the bridge.
-	defer func() {
-		if p := recover(); p != nil {
-			sig.LogPanic(s.log, p)
-		}
-	}()
+	defer guard.Recover(s.log, nil)
 	ep, open := s.endpoint()
 	if ep == nil {
 		return
@@ -331,6 +329,7 @@ func (s *Session) Dial(ctx context.Context, peer string, video bool, offering fu
 
 // syncAnswered waits for c's end or answer and tells our own devices of an answer.
 func (s *Session) syncAnswered(c *sig.Call, outgoing bool) {
+	defer guard.Recover(s.log, nil)
 	select {
 	case <-c.Accepted():
 	case <-c.Ended():
@@ -376,7 +375,11 @@ func (s *Session) Close() {
 		return
 	}
 	done := make(chan struct{})
-	go func() { ep.Close(); close(done) }()
+	go func() {
+		defer close(done)
+		defer guard.Recover(s.log, nil)
+		ep.Close()
+	}()
 	select {
 	case <-done:
 	case <-time.After(closeTimeout):

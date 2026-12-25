@@ -14,6 +14,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"wa-rtc-bridge/pkg/bridge"
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/media"
 	"wa-rtc-bridge/pkg/sig"
 )
@@ -79,8 +80,9 @@ func New(ctx context.Context, c Call, log zerolog.Logger) *Leg {
 	l := &Leg{c: c, ctx: ctx, log: log, proceeded: make(chan struct{})}
 	l.init(c)
 	go func() {
+		defer close(l.proceeded)
+		defer guard.Recover(log, func() { l.proceedErr = guard.ErrPanic })
 		l.proceedErr = c.Proceed()
-		close(l.proceeded)
 	}()
 	return l
 }

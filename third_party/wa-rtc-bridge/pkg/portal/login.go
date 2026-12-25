@@ -9,6 +9,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"wa-rtc-bridge/pkg/bridge"
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/logid"
 )
 
@@ -158,6 +159,7 @@ func (h *Hub) detach(l *login) {
 // now would join on the very state key being emptied. A failure costs one notice per room: a
 // group call leaves up to 32 memberships in one.
 func (h *Hub) sweep(l *login) {
+	defer guard.Recover(l.log, nil)
 	defer l.wg.Done()
 	defer func() {
 		h.mu.Lock()

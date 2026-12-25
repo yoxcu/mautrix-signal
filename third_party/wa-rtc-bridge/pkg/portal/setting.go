@@ -10,6 +10,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"wa-rtc-bridge/pkg/bridge"
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/logid"
 )
 
@@ -132,36 +133,35 @@ func (h *Hub) setting(ctx context.Context, user id.UserID) (callSetting, error) 
 	return s, nil
 }
 
-// leftAlone reports whether an OptIn network's user has their calls off, or a setting that
-// cannot be read: what they do in their portals is then none of the hub's business (SD73).
-func (h *Hub) leftAlone(ctx context.Context, user id.UserID) bool {
-	if !h.net.OptIn {
-		return false
-	}
-	s, err := h.setting(ctx, user)
-	if err != nil {
-		h.log.Warn().Err(err).Str("user", logid.Mask(string(user))).Msg("reading the call setting failed: taking it as off")
-	}
-	return err != nil || s == settingOff
+// leftAlone reports whether the user with this answer of Hub.setting is one of an OptIn
+// network with their calls off, or with a setting that cannot be read: what they do in their
+// portals is then none of the hub's business (SD73).
+func (n Network) leftAlone(s callSetting, err error) bool {
+	return n.OptIn && (err != nil || s == settingOff)
 }
 
 // tellSwitched tells l's session whether its owner's calls are on: now, after every
-// `calls` command (l.changed) and again after a failed read, until which the session keeps
-// what it was told last. One goroutine per login, so the newest setting is told last.
+// `calls` command (l.changed) and again after a failed read or a panic, until which the
+// session keeps what it was told last. One goroutine per login, so the newest setting is told
+// last.
 func (h *Hub) tellSwitched(l *login, sess Switched) {
-	for {
-		var retry <-chan time.Time
+	tell := func() (again bool) {
+		defer guard.Recover(l.log, func() { again = true })
 		s, err := h.setting(l.ctx, l.owner)
 		switch {
 		case l.ctx.Err() != nil:
-			return
 		case err == nil:
 			sess.SetCallsOn(l, s != settingOff)
 		default:
 			l.log.Warn().Err(err).Msg("reading the call setting failed: the login's calls stay as they are")
-			if !errors.Is(err, errUnknownSetting) { // only a new `calls` helps against that
-				retry = time.After(h.t.settingRetry)
-			}
+			return !errors.Is(err, errUnknownSetting) // only a new `calls` helps against that
+		}
+		return false
+	}
+	for {
+		var retry <-chan time.Time
+		if tell() {
+			retry = time.After(h.t.settingRetry)
 		}
 		select {
 		case <-l.changed:

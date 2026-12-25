@@ -10,6 +10,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"wa-rtc-bridge/pkg/bridge"
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/logid"
 	"wa-rtc-bridge/pkg/matrix/rtc"
 )
@@ -129,30 +130,32 @@ func (h *Hub) onCallMember(ctx context.Context, evt *event.Event) {
 	case evt.Sender != room.Owner:
 		log.Debug().Msg("call membership from someone other than the login's user: not calling")
 		return
-	case h.leftAlone(ctx, room.Owner): // ctx: rctx is cancelled
-		log.Debug().Msg("call membership in a portal whose user has calls off: not calling")
-		return
-	case room.Group:
-		h.groupMember(ctx, *room, log)
-		return
 	}
-	// ctx, not rctx: that one is cancelled (setting bounds its own read). A failed read
-	// goes to trigger as a refusal like the others: Element's ring is declined and the
-	// owner gets the bot's notice.
+	// Read once, so that what is silent and what is answered cannot disagree. ctx, not
+	// rctx: that one is cancelled (setting bounds its own read).
 	s, err := h.setting(ctx, room.Owner)
 	if err != nil {
 		log.Warn().Err(err).Msg("reading the call setting failed: not calling")
 	}
-	h.trigger(ctx, evt, *room, login, s, err)
+	switch {
+	case h.net.leftAlone(s, err):
+		log.Debug().Msg("call membership in a portal whose user has calls off: not calling")
+	case room.Group:
+		h.groupMember(ctx, *room, s, err, log)
+	default:
+		// A failed read is a refusal like the others: Element's ring is declined and the
+		// owner gets the bot's notice.
+		h.trigger(ctx, evt, *room, login, s, err)
+	}
 }
 
 // groupMember answers the owner's new call membership in a group portal, which never dials
 // (m8-plan D49): a late answer to our ring gets noticeGroupCallEnded; else, with group
 // calls on for the owner (D65), the bot's hint, once per membership (a refresh never gets
-// here), or noticeCallsOff while their call setting is off, as a DM portal's trigger
-// answers, and nothing when it cannot be read: the hint names a command that would refuse.
-// Without group calls nothing, as before M8.
-func (h *Hub) groupMember(ctx context.Context, room Room, log zerolog.Logger) {
+// here), or noticeCallsOff while their call setting s is off, as a DM portal's trigger
+// answers, and nothing when it could not be read (settingErr): the hint names a command that
+// would refuse. Without group calls nothing, as before M8.
+func (h *Hub) groupMember(ctx context.Context, room Room, s callSetting, settingErr error, log zerolog.Logger) {
 	h.mu.Lock()
 	late := time.Now().Before(h.late[room.ID])
 	h.mu.Unlock()
@@ -163,18 +166,12 @@ func (h *Hub) groupMember(ctx context.Context, room Room, log zerolog.Logger) {
 	case !h.cfg.groupCalls(room.Owner):
 		log.Debug().Msg("call membership in a group portal without group calls: not calling")
 		return
+	case settingErr != nil:
+		return
+	case s == settingOff:
+		n = h.net.noticeCallsOff(h.d.CommandPrefix)
 	default:
-		// ctx, not a request's: setting bounds its own read.
-		s, err := h.setting(ctx, room.Owner)
-		switch {
-		case err != nil:
-			log.Warn().Err(err).Msg("reading the call setting failed: no hint")
-			return
-		case s == settingOff:
-			n = h.net.noticeCallsOff(h.d.CommandPrefix)
-		default:
-			n = h.net.noticeGroupHint(h.d.CommandPrefix)
-		}
+		n = h.net.noticeGroupHint(h.d.CommandPrefix)
 	}
 	log.Info().Str("notice", n.kind).Msg("call membership in a group portal: not calling")
 	go h.botNotice(context.WithoutCancel(ctx), room.ID, n, log)
@@ -228,10 +225,11 @@ func (h *Hub) onLegacyInvite(ctx context.Context, evt *event.Event) {
 		return
 	}
 	go func() {
+		defer guard.Recover(h.log, nil)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
 		defer cancel()
 		room, _, err := h.d.Resolver.Outbound(ctx, evt.RoomID, evt.Sender)
-		if err != nil || room == nil || room.Group || evt.Sender == room.Ghost || h.leftAlone(ctx, room.Owner) {
+		if err != nil || room == nil || room.Group || evt.Sender == room.Ghost || h.net.leftAlone(h.setting(ctx, room.Owner)) {
 			return
 		}
 		log := h.log.With().Stringer("room_id", evt.RoomID).Str("sender", logid.Mask(string(evt.Sender))).Logger()
@@ -320,6 +318,7 @@ func (h *Hub) endPending(p *pending) {
 
 // sendDeclines declines notification as each of users, in order.
 func (h *Hub) sendDeclines(ctx context.Context, room id.RoomID, notification id.EventID, users []id.UserID) {
+	defer guard.Recover(h.log, nil)
 	for _, user := range users {
 		log := h.log.With().Stringer("room_id", room).Str("user", logid.Mask(string(user))).Stringer("notification", notification).Logger()
 		dctx, cancel := context.WithTimeout(ctx, requestTimeout)

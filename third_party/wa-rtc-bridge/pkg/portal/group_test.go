@@ -444,7 +444,7 @@ func TestGroupCallMember(t *testing.T) {
 			if e.logs.line("looking up the portal failed: not calling") != nil {
 				t.Error("a refusal logged as a failed lookup")
 			}
-			if tc.name == "setting unreadable" && e.logs.line("reading the call setting failed: no hint") == nil {
+			if tc.name == "setting unreadable" && e.logs.line("reading the call setting failed: not calling") == nil {
 				t.Error("no Warn for the failed setting read")
 			}
 		})

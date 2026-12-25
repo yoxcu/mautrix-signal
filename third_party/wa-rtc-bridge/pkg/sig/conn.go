@@ -101,6 +101,7 @@ const (
 	evData                               // an RTP data message arrived (after its timestamp and size checks)
 	evReady                              // the first inbound audio packet was decoded
 	evDiagnosis                          // SD13's key diagnosis ran
+	evPanic                              // its code panicked: the call cannot go on
 )
 
 // connEvent is one thing a connection tells its call.

@@ -11,6 +11,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/lk"
 	"wa-rtc-bridge/pkg/logid"
 	"wa-rtc-bridge/pkg/matrix/rtc"
@@ -362,18 +363,29 @@ func (r *callState) run(start string, events <-chan *event.Event, setup func() b
 	if !r.o.NoStartNotice {
 		r.notice(r.ctx, "start", start)
 	}
-	if setup() {
-		r.loop(events)
-	}
-	// Every way out of setup and loop has decided the result.
+	r.guarded(func() {
+		if setup() {
+			r.loop(events)
+		}
+	})
+	// Every way out of setup and loop has decided the result, a panic too.
 	if r.o.BeforeTeardown != nil {
-		r.o.BeforeTeardown(r.out)
+		r.guarded(func() { r.o.BeforeTeardown(r.out) })
 	}
 	r.teardown()
-	kind, text := r.dir.endNotice()
-	r.notice(context.WithoutCancel(r.ctx), kind, text)
-	r.over()
+	r.guarded(func() {
+		kind, text := r.dir.endNotice()
+		r.notice(context.WithoutCancel(r.ctx), kind, text)
+	})
+	r.guarded(r.over)
 	return r.out
+}
+
+// guarded runs f, whose panic ends the call as failed, unless it has a result: whatever
+// panics, both legs are still hung up (SD82).
+func (r *callState) guarded(f func()) {
+	defer guard.Recover(r.log, func() { r.end(Failed, guard.ErrPanic.Error(), guard.ErrPanic) })
+	f()
 }
 
 // over logs the call over line, the call log (m5-plan §10): the result, the latencies
@@ -831,17 +843,19 @@ func (r *callState) stats(now time.Time) Stats {
 // hung up, also after LiveKit disconnected by itself, so the membership is left.
 func (r *callState) teardown() {
 	reason := r.out.Reason
-	switch {
-	case r.far == nil:
-	case !r.answered():
-		r.dir.leave(reason)
-	default:
-		r.hangupFar(reason)
-	}
+	r.guarded(func() {
+		switch {
+		case r.far == nil:
+		case !r.answered():
+			r.dir.leave(reason)
+		default:
+			r.hangupFar(reason)
+		}
+	})
 	if r.call != nil {
-		r.call.Hangup(reason)
+		r.guarded(func() { r.call.Hangup(reason) })
 	}
-	r.stats(time.Now())
+	r.guarded(func() { r.stats(time.Now()) })
 }
 
 // hangupFar hangs up the far leg unless it has ended already.

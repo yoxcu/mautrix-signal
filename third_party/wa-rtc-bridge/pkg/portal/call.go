@@ -12,6 +12,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"wa-rtc-bridge/pkg/bridge"
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/logid"
 	"wa-rtc-bridge/pkg/matrix/rtc"
 )
@@ -23,7 +24,8 @@ type Offer struct {
 	Video  bool   // a video call (m6-plan D12: rings as one unless the owner's setting limits it, D21)
 	At     time.Time
 	// NewLeg wires the call; it runs once, before anything answers, and only for a call
-	// that is bridged.
+	// that is bridged. If it panics the call is not bridged, and the panic goes on to Offer's
+	// caller, who ends the call.
 	NewLeg func(log zerolog.Logger) bridge.InboundLeg
 }
 
@@ -93,13 +95,27 @@ func (h *Hub) Offer(ctx context.Context, l *Login, o Offer) {
 	h.mu.Unlock()
 	log.Info().Time("offered_at", o.At).Bool("video", o.Video).Stringer("setting", s).
 		Msg("incoming call: bridging it into the portal")
-	leg := o.NewLeg(log)
+	var leg bridge.InboundLeg
+	defer func() {
+		if leg != nil {
+			return
+		}
+		h.mu.Lock()
+		delete(h.bridged, *c.bridged)
+		c.bridged = nil
+		h.mu.Unlock()
+		h.callOver(l, *room, c, nil, time.Time{})
+		l.wg.Done()
+	}()
+	leg = o.NewLeg(log)
 	go h.runInbound(l, *room, o.Peer, c, leg, s.limit(bridge.IncomingVideo(o.Video)), log)
 }
 
-// runInbound runs an admitted incoming call as the ghost.
+// runInbound runs an admitted incoming call as the ghost. A panic outside the core, which
+// guards its own run, frees the login and the room; the far side is left to ring on.
 func (h *Hub) runInbound(l *login, room Room, peer string, c *activeCall, leg bridge.InboundLeg, video bridge.VideoMode,
 	log zerolog.Logger) {
+	defer guard.Recover(log, nil)
 	defer l.wg.Done()
 	pr := &portalRoom{h: h, l: l, room: room, log: log}
 	var out bridge.Outcome
@@ -222,6 +238,7 @@ func (h *Hub) trigger(ctx context.Context, evt *event.Event, room Room, login Lo
 // group portal the answer dials targets, the members `!wa call` read (D51).
 func (h *Hub) runOutbound(l *login, room Room, c *activeCall, p *pending, targets []string, video bridge.VideoMode,
 	log zerolog.Logger) {
+	defer guard.Recover(log, nil)
 	defer l.wg.Done()
 	var out bridge.Outcome
 	defer func() { h.callOver(l, room, c, p, h.belongsUntil(out)) }()
@@ -302,6 +319,7 @@ func (h *Hub) callOver(l *login, room Room, c *activeCall, p *pending, late time
 // as the answer and stops its 90 s auto-leave.
 func (h *Hub) pulse(ctx context.Context, l *login, room Room, log zerolog.Logger) {
 	log = log.With().Str("leg", "pulse").Logger()
+	defer guard.Recover(log, nil)
 	call, unmark, err := h.joinCall(ctx, l, room.ID, h.d.Bot, h.net.BotDevice, joinOptions{mode: bridge.VideoNone}, log)
 	if err != nil {
 		log.Warn().Err(err).Msg("ring recipient workaround: the bot could not join the call")

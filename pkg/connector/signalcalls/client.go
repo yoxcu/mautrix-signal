@@ -32,6 +32,7 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/logid"
 	"wa-rtc-bridge/pkg/sig"
 )
@@ -90,6 +91,7 @@ func (c *Client) Relays(ctx context.Context) ([]sig.ICEServer, error) {
 	}
 	ch := make(chan result, 1)
 	go func() {
+		defer guard.Recover(c.log, func() { ch <- result{err: guard.ErrPanic} })
 		relays, err := c.cli.GetCallingRelays(c.cli.Log.WithContext(ctx))
 		ch <- result{relays, err}
 	}()

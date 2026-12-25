@@ -17,6 +17,7 @@ import (
 	"github.com/pion/srtp/v3"
 	"github.com/rs/zerolog"
 
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/media"
 )
 
@@ -140,17 +141,20 @@ func newPionConn(cc connConfig) (connection, error) {
 
 	err = errors.Join(
 		agent.OnCandidate(func(c ice.Candidate) {
+			defer guard.Recover(p.log, p.panicked)
 			if c != nil && !p.closed.Load() {
 				p.log.Debug().Str("type", candidateKind(c)).Msg("signal local candidate")
 				cc.events(connEvent{kind: evCandidate, opaque: marshalCandidate(c)})
 			}
 		}),
 		agent.OnConnectionStateChange(func(s ice.ConnectionState) {
+			defer guard.Recover(p.log, p.panicked)
 			if st := mapICEState(s); st != 0 && st != iceClosed && !p.closed.Load() {
 				cc.events(connEvent{kind: evICE, state: st})
 			}
 		}),
 		agent.OnSelectedCandidatePairChange(func(l, r ice.Candidate) {
+			defer guard.Recover(p.log, p.panicked)
 			if !p.closed.Load() {
 				cc.events(connEvent{kind: evPair, local: candidateKind(l), remote: candidateKind(r)})
 			}
@@ -211,10 +215,21 @@ func (p *pionConn) start(remote ConnParams, peer IdentityKey) error {
 	}
 	p.wire = p.conn
 	p.started.Store(true)
-	p.wg.Go(p.readLoop)
-	p.wg.Go(p.resendData)
+	p.spawn(p.readLoop)
+	p.spawn(p.resendData)
 	return nil
 }
+
+// spawn runs f on a goroutine that close waits for. Its panic ends the call.
+func (p *pionConn) spawn(f func()) {
+	p.wg.Go(func() {
+		defer guard.Recover(p.log, p.panicked)
+		f()
+	})
+}
+
+// panicked tells the call of a panic on one of the connection's goroutines or pion's.
+func (p *pionConn) panicked() { p.cc.events(connEvent{kind: evPanic}) }
 
 func (p *pionConn) addRemote(c Candidate) error {
 	pc, err := ice.UnmarshalCandidate(c.Line)
@@ -255,12 +270,12 @@ func (p *pionConn) startMedia() {
 		p.log.Error().Err(err).Msg("signal audio sender")
 		return
 	}
-	p.wg.Go(func() { snd.run(p.ctx) })
+	p.spawn(func() { snd.run(p.ctx) })
 	if p.video != nil {
-		p.wg.Go(p.video.feedback)
+		p.spawn(p.video.feedback)
 	}
 	if p.cc.rtcp == RTCPReceiverReports || p.video != nil {
-		p.wg.Go(p.sendReports)
+		p.spawn(p.sendReports)
 	}
 }
 
@@ -301,8 +316,8 @@ func (p *pionConn) takeStats() Stats {
 
 func (p *pionConn) count(f func(s *Stats)) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	f(&p.st)
-	p.mu.Unlock()
 }
 
 // sendRTP protects and sends one RTP packet; errors before ICE has a pair are normal.
@@ -526,12 +541,21 @@ func (p *pionConn) readRTCP(pkt []byte) {
 // updateData merges a change into the accumulated RTP data state, bumps its seqnum and
 // sends it (rr/core/connection.rs:1537-1555).
 func (p *pionConn) updateData(f func(m *dataMessage)) {
+	p.sendData(p.dataState(func(m *dataMessage) {
+		f(m)
+		m.seqnum = ptr(valueOr(m.seqnum) + 1)
+	}))
+}
+
+// dataState is the accumulated state on the wire after f changed it; nil while it is empty.
+func (p *pionConn) dataState(f func(m *dataMessage)) []byte {
 	p.dataMu.Lock()
+	defer p.dataMu.Unlock()
 	f(&p.data)
-	p.data.seqnum = ptr(valueOr(p.data.seqnum) + 1)
-	payload := p.data.encode()
-	p.dataMu.Unlock()
-	p.sendData(payload)
+	if p.data == (dataMessage{}) {
+		return nil
+	}
+	return p.data.encode()
 }
 
 func valueOr(v *uint64) uint64 {
@@ -570,13 +594,7 @@ func (p *pionConn) resendData() {
 		case <-p.ctx.Done():
 			return
 		case <-t.C():
-			p.dataMu.Lock()
-			var payload []byte
-			if p.data != (dataMessage{}) {
-				payload = p.data.encode()
-			}
-			p.dataMu.Unlock()
-			if payload != nil {
+			if payload := p.dataState(func(*dataMessage) {}); payload != nil {
 				p.sendData(payload)
 			}
 		}

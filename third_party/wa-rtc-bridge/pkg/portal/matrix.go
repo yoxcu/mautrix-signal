@@ -15,6 +15,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"wa-rtc-bridge/pkg/bridge"
+	"wa-rtc-bridge/pkg/guard"
 	"wa-rtc-bridge/pkg/logid"
 	"wa-rtc-bridge/pkg/matrix/rtc"
 )
@@ -132,6 +133,7 @@ func (h *Hub) ensurePowerLevels(ctx context.Context, room Room, log zerolog.Logg
 
 // botNotice posts n in room as the bot, best effort.
 func (h *Hub) botNotice(ctx context.Context, room id.RoomID, n notice, log zerolog.Logger) {
+	defer guard.Recover(log, nil)
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	if err := bridge.SendNotice(ctx, h.d.NewClient(h.d.Bot), room, n.text); err != nil {
