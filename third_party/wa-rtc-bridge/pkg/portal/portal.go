@@ -27,6 +27,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"wa-rtc-bridge/pkg/bridge"
+	"wa-rtc-bridge/pkg/lk"
 	"wa-rtc-bridge/pkg/matrix/rtc"
 )
 
@@ -326,11 +327,16 @@ type bridgedCall struct {
 	callID string
 }
 
-// New makes the hub of net, or nil when calls are disabled. log should carry component=calls.
+// sdkLog is done once: the LiveKit SDK has one logger per process.
+var sdkLog sync.Once
+
+// New makes the hub of net, or nil when calls are disabled. log should carry component=calls;
+// the LiveKit SDK's warnings go there too.
 func New(net Network, cfg Config, d Deps, log zerolog.Logger) *Hub {
 	if !cfg.Enabled {
 		return nil
 	}
+	sdkLog.Do(func() { lk.SetSDKLogger(log.Level(max(log.GetLevel(), zerolog.WarnLevel))) })
 	h := &Hub{net: net, cfg: cfg, d: d, log: log, start: time.Now(),
 		t: timing{TriggerMaxAge, PendingDeclineWait, SweepTimeout, DetachTimeout, RecordMaxAge, LateAnswerWindow,
 			LateRejoinWindow, bridge.MaxRingTimeout, bridge.DefaultHold, settingRetry},
