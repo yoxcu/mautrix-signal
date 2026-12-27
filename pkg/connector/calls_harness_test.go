@@ -53,6 +53,7 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/dbutil"
 	_ "go.mau.fi/util/dbutil/litestream"
+	"go.mau.fi/util/ffmpeg"
 	"google.golang.org/protobuf/proto"
 	"gopkg.in/yaml.v3"
 	"maunium.net/go/mautrix/bridgev2"
@@ -72,6 +73,11 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/store"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/web"
 )
+
+// The room capabilities depend on whether the host has ffmpeg, and are built once, at the first
+// connector's Init. The tests always claim to have it, so that the transcripts are the same on
+// every host; nothing in them converts media.
+func init() { ffmpeg.SetPath("ffmpeg") }
 
 const (
 	testOwner = id.UserID("@owner:example.com")
