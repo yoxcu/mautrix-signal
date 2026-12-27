@@ -78,6 +78,11 @@ const (
 	lkSecret = "a secret of at least thirty-two characters"
 )
 
+// leave ends the owner's membership, as Element does.
+func (b *testBridge) leave(room id.RoomID) {
+	b.hs.put(room, testOwner, memberType, new("_"+string(testOwner)+"_ELEMENT_m.call"), rawJSON(obj{}))
+}
+
 // media gives the bridge a LiveKit server and a TURN server.
 func (b *testBridge) media(t testing.TB) {
 	t.Helper()

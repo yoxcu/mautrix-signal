@@ -69,7 +69,7 @@ const syncTimeout = 15 * time.Second
 var (
 	errBlocked  = errors.New("this contact is blocked")
 	errRequest  = errors.New("accept the message request first")
-	errNoRelays = errors.New("Signal's relays are not known yet, try again in a minute")
+	errNoRelays = errors.New("no relays from Signal yet, try again in a minute")
 )
 
 // signalClient is what Session uses of a Client; the tests fake it.
@@ -239,7 +239,8 @@ func (s *Session) Handle(evt *events.CallMessage) {
 	if ep == nil {
 		return
 	}
-	log := s.log.With().Str("peer", logid.ShortID(evt.Sender.String())).Uint("device", evt.SenderDevice).Logger()
+	peer := logid.ShortID(evt.Sender.String())
+	log := s.log.With().Str("peer", peer).Uint("device", evt.SenderDevice).Logger()
 	offer := evt.Message.GetOffer() != nil
 	if offer && !open {
 		log.Info().Stringer("call", sig.CallID(evt.Message.GetOffer().GetId())).

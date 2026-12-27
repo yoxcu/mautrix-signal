@@ -5,6 +5,7 @@ on: [push, pull_request]
 env:
   GOTOOLCHAIN: local
   GOEXPERIMENT: jsonv2
+  GOFLAGS: -tags=nolibopusfile # rtc-bridge
 
 jobs:
   lint:
@@ -26,6 +27,9 @@ jobs:
 
       - name: Install libolm
         run: sudo apt-get install libolm-dev
+
+      - name: Install libopus # rtc-bridge
+        run: sudo apt-get update && sudo apt-get install -y libopus-dev
 
       - name: Install dependencies
         run: |
@@ -61,6 +65,9 @@ jobs:
 
       - name: Install libolm
         run: sudo apt-get install libolm-dev
+
+      - name: Install libopus # rtc-bridge
+        run: sudo apt-get update && sudo apt-get install -y libopus-dev
 
       - name: Download libsignal
         run: |

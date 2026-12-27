@@ -210,10 +210,6 @@ func (b *testBridge) button(room id.RoomID) {
 		"m.mentions": obj{"room": true, "user_ids": []string{}}, "m.relates_to": obj{"rel_type": "m.reference", "event_id": joined}})
 }
 
-func (b *testBridge) leave(room id.RoomID) {
-	b.hs.put(room, testOwner, memberType, new("_"+string(testOwner)+"_ELEMENT_m.call"), rawJSON(obj{}))
-}
-
 // upstreamExampleConfig is mautrix-signal's own example config, as a config written before
 // the fork has it.
 var upstreamExampleConfig = strings.TrimSuffix(ExampleConfig, callsExampleConfig)

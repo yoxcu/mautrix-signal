@@ -158,10 +158,9 @@ func (tr *transcript) do(t testing.TB, name string, f func()) (lines []string) {
 // fakeHS is a homeserver with the one appservice and no rules: it stores state and takes
 // everything, and gives every event to the appservice, as Synapse does.
 type fakeHS struct {
-	t    testing.TB
-	tr   *transcript
-	push func(events []*event.Event, ephemeral bool)
-	sfu  http.HandlerFunc // lk-jwt's /sfu/get; nil: no LiveKit is announced
+	t   testing.TB
+	tr  *transcript
+	sfu http.HandlerFunc // lk-jwt's /sfu/get; nil: no LiveKit is announced
 
 	mu      sync.Mutex
 	state   map[id.RoomID]map[string]*event.Event
@@ -236,10 +235,6 @@ func (hs *fakeHS) events(room id.RoomID, typ string) (found []*event.Event) {
 		}
 	}
 	return
-}
-
-func (hs *fakeHS) member(room id.RoomID, by, user id.UserID, membership string) {
-	hs.put(room, by, "m.room.member", new(string(user)), json.RawMessage(`{"membership":"`+membership+`"}`))
 }
 
 func (hs *fakeHS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
