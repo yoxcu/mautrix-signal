@@ -203,8 +203,8 @@ github.com/twitchtv/twirp v8.1.3+incompatible h1:+F4TdErPgSUbMZMwp13Q/KgDVuI7HJX
 github.com/twitchtv/twirp v8.1.3+incompatible/go.mod h1:RRJoFSAmTEh2weEqWtpPE3vFK5YBhA6bqp2l1kfCC5A=
 github.com/wlynxg/anet v0.0.5 h1:J3VJGi1gvo0JwZ/P1/Yc/8p63SoW98B5dHkYDmpgvvU=
 github.com/wlynxg/anet v0.0.5/go.mod h1:eay5PRQr7fIVAMbTbchTnO9gG65Hg/uYGdc7mguHxoA=
-github.com/yoxcu/rtc-bridge v0.1.0 h1:xZfDoxY8bIddbotEy/fLPN7XeBevLxYNIdayODjGqyw=
-github.com/yoxcu/rtc-bridge v0.1.0/go.mod h1:/KXcf5IJ24GGIu84O7OGLcLgnY7/UU/girf+a4IV6HU=
+github.com/yoxcu/rtc-bridge v0.1.1-0.20261227082002-642d9af04437 h1:FD+PUrTYmzO9PZLtXtqE2pCEbB4eQFnB2014sRGFW4I=
+github.com/yoxcu/rtc-bridge v0.1.1-0.20261227082002-642d9af04437/go.mod h1:llZ0hOP2f9jq2bD0gfMV/K2C5MTWstXLifb3jNFFLzw=
 github.com/yuin/goldmark v1.8.8 h1:3d904NfCeRD2QNSLf6VB0NRJlQTiYQZG5rBdaiaA5CI=
 github.com/yuin/goldmark v1.8.8/go.mod h1:ip/1k0VRfGynBgxOz0yCqHrbZXhcjxyuS66Brc7iBKg=
 github.com/zeebo/assert v1.3.0 h1:g7C04CbJuIDKNPFHmsk4hwZDO5O+kntRxzaUoNXj+IQ=
