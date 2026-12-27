@@ -1,7 +1,7 @@
 //go:build e2e
 
 // mautrix-signal - A Matrix-signal puppeting bridge.
-// Copyright (C) 2026 The wa-rtc-bridge authors
+// Copyright (C) 2026 The rtc-bridge authors
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -54,8 +54,8 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/events"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 
-	"wa-rtc-bridge/pkg/media"
-	"wa-rtc-bridge/pkg/sig"
+	"github.com/yoxcu/rtc-bridge/pkg/media"
+	"github.com/yoxcu/rtc-bridge/pkg/sig"
 )
 
 func init() {

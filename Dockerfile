@@ -11,30 +11,28 @@ RUN ./build-rust.sh
 
 # -- Build mautrix-signal (with Go) --
 FROM golang:1-alpine3.24 AS go-builder
-RUN apk add --no-cache git ca-certificates build-base olm-dev zlib-dev opus-dev # wa-rtc-bridge
+RUN apk add --no-cache git ca-certificates build-base olm-dev zlib-dev opus-dev # rtc-bridge
 
 WORKDIR /build
 # Copy all files needed for Go build, and no Rust files
 COPY *.go go.* *.yaml *.sh ./
 COPY pkg/signalmeow/. pkg/signalmeow/.
-# wa-rtc-bridge
+# rtc-bridge
 COPY pkg/libsignalgo/*.* pkg/libsignalgo/
-# wa-rtc-bridge
+# rtc-bridge
 COPY pkg/libsignalgo/signalversion/. pkg/libsignalgo/signalversion/.
 COPY pkg/libsignalgo/resources/. pkg/libsignalgo/resources/.
 COPY pkg/msgconv/. pkg/msgconv/.
 COPY pkg/signalid/. pkg/signalid/.
 COPY pkg/connector/. pkg/connector/.
 COPY cmd/. cmd/.
-# wa-rtc-bridge
-COPY third_party/. third_party/.
 COPY .git .git
 
 ENV LIBRARY_PATH=.
 COPY --from=rust-builder /build/pkg/libsignalgo/libsignal/target/*/libsignal_ffi.a ./
 RUN <<EOF
 EOF
-RUN ./build-go.sh -tags nolibopusfile # wa-rtc-bridge
+RUN ./build-go.sh -tags nolibopusfile # rtc-bridge
 
 # -- Run mautrix-signal --
 FROM alpine:3.24
@@ -42,7 +40,7 @@ FROM alpine:3.24
 ENV UID=1337 \
     GID=1337
 
-RUN apk add --no-cache ffmpeg su-exec ca-certificates bash jq curl yq-go olm opus # wa-rtc-bridge
+RUN apk add --no-cache ffmpeg su-exec ca-certificates bash jq curl yq-go olm opus # rtc-bridge
 
 COPY --from=go-builder /build/mautrix-signal /usr/bin/mautrix-signal
 COPY --from=go-builder /build/docker-run.sh /docker-run.sh

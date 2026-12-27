@@ -1,5 +1,5 @@
 // mautrix-signal - A Matrix-signal puppeting bridge.
-// Copyright (C) 2026 The wa-rtc-bridge authors
+// Copyright (C) 2026 The rtc-bridge authors
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -16,9 +16,9 @@
 
 package connector
 
-// The glue between mautrix-signal and wa-rtc-bridge's call layer (pkg/portal; Signal's half
+// The glue between mautrix-signal and rtc-bridge's call layer (pkg/portal; Signal's half
 // is signalcalls), which bridges 1:1 Signal voice and video calls into the DM portals.
-// Everything here is reached from the one-line hooks tagged "wa-rtc-bridge" in the upstream
+// Everything here is reached from the one-line hooks tagged "rtc-bridge" in the upstream
 // files. With network.calls.enabled false the hub and every login's session are nil and the
 // hooks do nothing. With it true, calls are on for every user until they send `calls off`; then
 // their messages and incoming calls are upstream's again. Either way a room gets nothing of ours
@@ -47,9 +47,9 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalid"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 
-	"wa-rtc-bridge/pkg/bridge"
-	"wa-rtc-bridge/pkg/logid"
-	"wa-rtc-bridge/pkg/portal"
+	"github.com/yoxcu/rtc-bridge/pkg/bridge"
+	"github.com/yoxcu/rtc-bridge/pkg/logid"
+	"github.com/yoxcu/rtc-bridge/pkg/portal"
 )
 
 // The hooked upstream files name these, so they need no import line.

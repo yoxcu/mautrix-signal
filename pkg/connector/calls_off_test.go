@@ -1,5 +1,5 @@
 // mautrix-signal - A Matrix-signal puppeting bridge.
-// Copyright (C) 2026 The wa-rtc-bridge authors
+// Copyright (C) 2026 The rtc-bridge authors
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -19,7 +19,7 @@ package connector
 // The proof that a user without calls has upstream's bridge: one script of messages and calls in
 // both directions, whose every request to the homeserver and every message to Signal must be the
 // one in testdata/upstream.txt. That file is written by the unmodified upstream tree
-// (UPDATE_UPSTREAM=1), and scripts/fork-check.sh in wa-rtc-bridge checks there that it still is.
+// (UPDATE_UPSTREAM=1).
 
 import (
 	"fmt"
@@ -247,7 +247,7 @@ func offScript(t *testing.T, v offVariant) string {
 	return b.tr.all.String()
 }
 
-// testOffer is an offer that wa-rtc-bridge's parser takes; upstream does not look at it.
+// testOffer is an offer that rtc-bridge's parser takes; upstream does not look at it.
 var testOffer = func() []byte { return must(proto.Marshal(&signalpb.CallMessage{})) }
 
 // lastFrom is user's newest message in room.

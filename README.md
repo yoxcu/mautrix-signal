@@ -1,4 +1,10 @@
 # mautrix-signal
+
+> [!NOTE]
+> This is an unofficial fork of [mautrix/signal](https://github.com/mautrix/signal) that also bridges Signal voice and
+> video calls to Element Call, using [rtc-bridge](https://github.com/yoxcu/rtc-bridge) (requirements and settings are
+> described there). Please report problems with it here, not to the mautrix project.
+
 ![Languages](https://img.shields.io/github/languages/top/mautrix/signal.svg)
 [![License](https://img.shields.io/github/license/mautrix/signal.svg)](LICENSE)
 [![GitLab CI](https://mau.dev/mautrix/signal/badges/main/pipeline.svg)](https://mau.dev/mautrix/signal/container_registry)

@@ -1,5 +1,5 @@
 // mautrix-signal - A Matrix-signal puppeting bridge.
-// Copyright (C) 2026 The wa-rtc-bridge authors
+// Copyright (C) 2026 The rtc-bridge authors
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -32,9 +32,9 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 
-	"wa-rtc-bridge/pkg/guard"
-	"wa-rtc-bridge/pkg/logid"
-	"wa-rtc-bridge/pkg/sig"
+	"github.com/yoxcu/rtc-bridge/pkg/guard"
+	"github.com/yoxcu/rtc-bridge/pkg/logid"
+	"github.com/yoxcu/rtc-bridge/pkg/sig"
 )
 
 // Client is what the call code uses of a login's signalmeow client. signalmeow logs with

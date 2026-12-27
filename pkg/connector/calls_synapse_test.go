@@ -1,7 +1,7 @@
 //go:build e2e
 
 // mautrix-signal - A Matrix-signal puppeting bridge.
-// Copyright (C) 2026 The wa-rtc-bridge authors
+// Copyright (C) 2026 The rtc-bridge authors
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -27,7 +27,7 @@ package connector
 //	WA_RTC_E2E_HS               the homeserver's base URL
 //	WA_RTC_E2E_AS_REGISTRATION  the appservice registration Synapse has (ghosts @whatsapp_…)
 //	WA_RTC_E2E_HUMAN_TOKEN, WA_RTC_E2E_HUMAN_PASSWORD   bob's
-//	WA_RTC_E2E_LKTEST           the wa-rtc-bridge binary (lk-test)
+//	WA_RTC_E2E_LKTEST           the rtc-bridge binary (lk-test)
 //	WA_RTC_E2E_WORKDIR          for the bridge's config, database and log, and the recordings
 //	SG5_LONG=1                  also a call of 16 minutes
 
@@ -71,10 +71,10 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/store"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/web"
 
-	"wa-rtc-bridge/pkg/matrix/rtc"
-	"wa-rtc-bridge/pkg/media"
-	"wa-rtc-bridge/pkg/portal"
-	"wa-rtc-bridge/pkg/sig"
+	"github.com/yoxcu/rtc-bridge/pkg/matrix/rtc"
+	"github.com/yoxcu/rtc-bridge/pkg/media"
+	"github.com/yoxcu/rtc-bridge/pkg/portal"
+	"github.com/yoxcu/rtc-bridge/pkg/sig"
 )
 
 // The tones: the contact's, bob's.

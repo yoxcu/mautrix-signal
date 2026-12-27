@@ -171,7 +171,7 @@ func connectionErrorState(err error) status.BridgeState {
 }
 
 func (s *SignalClient) sendLoggedOutState(err error) {
-	s.calls.Close() // wa-rtc-bridge
+	s.calls.Close() // rtc-bridge
 	state := status.BridgeState{
 		StateEvent: status.StateBadCredentials,
 		Error:      "signal-logged-out",

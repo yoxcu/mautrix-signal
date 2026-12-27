@@ -1,5 +1,5 @@
 // mautrix-signal - A Matrix-signal puppeting bridge.
-// Copyright (C) 2026 The wa-rtc-bridge authors
+// Copyright (C) 2026 The rtc-bridge authors
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -14,10 +14,10 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// Package signalcalls is Signal's half of wa-rtc-bridge's call hub (pkg/portal), as
+// Package signalcalls is Signal's half of rtc-bridge's call hub (pkg/portal), as
 // pkg/waportal there is WhatsApp's: it runs a pkg/sig endpoint on a login's signalmeow
 // client and maps signalmeow's call messages to pkg/sig's and back. It lives in this fork
-// because wa-rtc-bridge must not depend on signalmeow. It knows nothing of bridgev2.
+// because rtc-bridge must not depend on signalmeow. It knows nothing of bridgev2.
 package signalcalls
 
 import (
@@ -35,12 +35,12 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/events"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 
-	"wa-rtc-bridge/pkg/bridge"
-	"wa-rtc-bridge/pkg/guard"
-	"wa-rtc-bridge/pkg/logid"
-	"wa-rtc-bridge/pkg/portal"
-	"wa-rtc-bridge/pkg/sig"
-	"wa-rtc-bridge/pkg/sigleg"
+	"github.com/yoxcu/rtc-bridge/pkg/bridge"
+	"github.com/yoxcu/rtc-bridge/pkg/guard"
+	"github.com/yoxcu/rtc-bridge/pkg/logid"
+	"github.com/yoxcu/rtc-bridge/pkg/portal"
+	"github.com/yoxcu/rtc-bridge/pkg/sig"
+	"github.com/yoxcu/rtc-bridge/pkg/sigleg"
 )
 
 // Network is Signal as the hub sees it.

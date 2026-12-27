@@ -1,5 +1,5 @@
 // mautrix-signal - A Matrix-signal puppeting bridge.
-// Copyright (C) 2026 The wa-rtc-bridge authors
+// Copyright (C) 2026 The rtc-bridge authors
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU Affero General Public License as published by
@@ -22,7 +22,7 @@ package connector
 // server (fakeSignal). Nothing leaves the process: Signal's HTTP client dials only fakeSignal.
 //
 // This file and calls_off_test.go use only what upstream has too, so that the same script runs
-// in an unmodified upstream tree (scripts/fork-check.sh in wa-rtc-bridge does that).
+// in an unmodified upstream tree.
 
 import (
 	"bytes"

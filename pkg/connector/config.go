@@ -43,7 +43,7 @@ type SignalConfig struct {
 	LocationFormat        string              `yaml:"location_format"`
 	ExtEvPolls            bool                `yaml:"extev_polls"`
 	IdentityChangeNotices bool                `yaml:"identity_change_notices"`
-	Calls                 callConfig          `yaml:"calls"` // wa-rtc-bridge
+	Calls                 callConfig          `yaml:"calls"` // rtc-bridge
 
 	displaynameTemplate *template.Template `yaml:"-"`
 }
@@ -109,7 +109,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str, "location_format")
 	helper.Copy(up.Bool, "extev_polls")
 	helper.Copy(up.Bool, "identity_change_notices")
-	upgradeCallsConfig(helper) // wa-rtc-bridge
+	upgradeCallsConfig(helper) // rtc-bridge
 }
 
 func (s *SignalConnector) GetConfig() (string, any, up.Upgrader) {
