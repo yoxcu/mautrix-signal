@@ -58,6 +58,11 @@ func applyAnnouncementsOnly(plc *bridgev2.PowerLevelOverrides, announcementsOnly
 	} else {
 		plc.EventsDefault = &defaultPL
 	}
+	plc.Events[event.EventReaction] = defaultPL
+	plc.Events[event.EventRedaction] = defaultPL
+	plc.Events[event.EventUnstablePollResponse] = defaultPL
+	plc.Events[event.EventEncrypted] = defaultPL
+	plc.Events[event.BeeperDeleteChat] = defaultPL
 }
 
 func applyAttributesAccess(plc *bridgev2.PowerLevelOverrides, attributeAccess signalmeow.AccessControl) {
@@ -79,11 +84,12 @@ func applyTerminated(plc *bridgev2.PowerLevelOverrides) {
 	plc.Ban = &terminatedPL
 	plc.Redact = &terminatedPL
 	for _, evtType := range []event.Type{
-		event.EventReaction, event.EventRedaction, event.StatePowerLevels, event.StateRoomName,
+		event.EventReaction, event.EventRedaction, event.EventUnstablePollResponse, event.EventEncrypted, event.StatePowerLevels, event.StateRoomName,
 		event.StateRoomAvatar, event.StateTopic, event.StateBeeperDisappearingTimer,
 	} {
 		plc.Events[evtType] = terminatedPL
 	}
+	plc.Events[event.BeeperDeleteChat] = defaultPL
 }
 
 func applyMembersAccess(plc *bridgev2.PowerLevelOverrides, memberAccess signalmeow.AccessControl) {
@@ -128,8 +134,6 @@ func (s *SignalClient) wrapGroupInfo(ctx context.Context, groupInfo *signalmeow.
 		PowerLevels: &bridgev2.PowerLevelOverrides{
 			Events: map[event.Type]int{
 				event.StatePowerLevels: moderatorPL,
-				event.EventReaction:    defaultPL,
-				event.EventRedaction:   defaultPL,
 			},
 		},
 		ExcludeChangesFromTimeline: true,
@@ -199,11 +203,7 @@ func (s *SignalClient) wrapGroupInfo(ctx context.Context, groupInfo *signalmeow.
 	}, nil
 }
 
-func addMemberToMap(mc map[networkid.UserID]bridgev2.ChatMember, member bridgev2.ChatMember) {
-	mc[member.EventSender.Sender] = member
-}
-
-const currentPortalInfoVersion = 1
+const currentPortalInfoVersion = 5
 
 func updatePortalSyncMeta(ctx context.Context, portal *bridgev2.Portal) bool {
 	meta := portal.Metadata.(*signalid.PortalMetadata)

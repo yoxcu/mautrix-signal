@@ -119,7 +119,33 @@ func getTimestampForEvent(txnID networkid.RawTransactionID, evt *event.Event, or
 	return uint64(evt.Timestamp)
 }
 
+func (s *SignalClient) checkAnnouncementsOnly(ctx context.Context, portal *bridgev2.Portal) error {
+	_, groupID, err := signalid.ParsePortalID(portal.ID)
+	if err != nil || groupID == "" {
+		return nil
+	}
+	group, _, err := s.Client.RetrieveGroupByID(ctx, groupID, portal.Metadata.(*signalid.PortalMetadata).Revision)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to get group info to check announcement-only mode")
+		return nil
+	} else if !group.AnnouncementsOnly {
+		return nil
+	}
+	for _, member := range group.Members {
+		if member.ACI == s.Client.Store.ACI {
+			if member.Role == signalmeow.GroupMember_ADMINISTRATOR {
+				return nil
+			}
+			break
+		}
+	}
+	return errAnnouncementsOnly
+}
+
 func (s *SignalClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (message *bridgev2.MatrixMessageResponse, err error) {
+	if err = s.checkAnnouncementsOnly(ctx, msg.Portal); err != nil {
+		return nil, err
+	}
 	converted, err := s.Main.MsgConv.ToSignal(
 		ctx, s.Client, msg.Portal, msg.Event, msg.Content, msg.OrigSender != nil, msg.ReplyTo,
 	)
@@ -127,8 +153,8 @@ func (s *SignalClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Ma
 		return nil, wrapConversionError(err)
 	}
 	return s.doSendMessage(ctx, msg, converted, &signalid.MessageMetadata{
-		ContainsAttachments: msgconv.ContainsAttachments(converted),
-		ViewOnce:            converted.GetIsViewOnce(),
+		AttachmentType: msgconv.GetAttachmentType(converted),
+		ViewOnce:       converted.GetIsViewOnce(),
 	})
 }
 
@@ -163,7 +189,7 @@ func (s *SignalClient) doSendMessage(
 
 func (s *SignalClient) HandleMatrixViewLimitedMedia(ctx context.Context, msg *bridgev2.MatrixViewLimitedMedia) error {
 	meta, ok := msg.Message.Metadata.(*signalid.MessageMetadata)
-	if !ok || !meta.ViewOnce || !meta.ContainsAttachments || msg.Content == nil || *msg.Content != (event.BeeperViewLimitedMedia{Type: "count", Count: 1}) {
+	if !ok || !meta.ViewOnce || !meta.ContainsAttachments() || msg.Content == nil || *msg.Content != (event.BeeperViewLimitedMedia{Type: "count", Count: 1}) {
 		return bridgev2.ErrUnsupportedViewLimitedType
 	}
 	sender, timestamp, err := signalid.ParseMessageID(msg.Message.ID)
@@ -190,6 +216,9 @@ func (s *SignalClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.Matri
 	} else if msg.EditTarget.SenderID != signalid.MakeUserID(s.Client.Store.ACI) {
 		return errEditOthersMessage
 	}
+	if err = s.checkAnnouncementsOnly(ctx, msg.Portal); err != nil {
+		return err
+	}
 	var replyTo *database.Message
 	if msg.EditTarget.ReplyTo.MessageID != "" {
 		replyTo, err = s.Main.Bridge.DB.Message.GetFirstOrSpecificPartByID(ctx, msg.Portal.Receiver, msg.EditTarget.ReplyTo)
@@ -212,7 +241,7 @@ func (s *SignalClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.Matri
 	}
 	prevID := msg.EditTarget.ID
 	msg.EditTarget.ID = signalid.MakeMessageID(s.Client.Store.ACI, ts)
-	msg.EditTarget.Metadata = &signalid.MessageMetadata{ContainsAttachments: msgconv.ContainsAttachments(converted)}
+	msg.EditTarget.Metadata = &signalid.MessageMetadata{AttachmentType: msgconv.GetAttachmentType(converted)}
 	msg.EditTarget.EditCount++
 	if prevID != msg.EditTarget.ID {
 		err = s.Main.Bridge.DB.DoTxn(ctx, nil, func(ctx context.Context) error {
@@ -624,7 +653,15 @@ func (s *SignalClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2
 	gc.Revision = msg.Portal.Metadata.(*signalid.PortalMetadata).Revision + 1
 	revision, err := s.Client.UpdateGroup(ctx, gc, groupID)
 	if err != nil {
+		if msg.Type == bridgev2.Leave && (errors.Is(err, signalmeow.AuthorizationFailedError) || errors.Is(err, signalmeow.NotFoundError)) {
+			log.Debug().Err(err).Msg("Ignoring authorization/not-found error when leaving group")
+			s.Client.GroupCache.Delete(groupID)
+			return nil, nil
+		}
 		return nil, wrapSendError(err)
+	}
+	if msg.Type == bridgev2.Leave {
+		s.Client.GroupCache.Delete(groupID)
 	}
 	if (msg.Type == bridgev2.Invite || msg.Type == bridgev2.AcceptKnock) && targetSignalID.Type != libsignalgo.ServiceIDTypePNI {
 		err = targetIntent.EnsureJoined(ctx, msg.Portal.MXID)
@@ -727,6 +764,14 @@ func (s *SignalClient) HandleMatrixViewingChat(ctx context.Context, msg *bridgev
 				ghost.UpdateInfo(ctx, info)
 			}
 		}
+	} else if _, groupID, err := signalid.ParsePortalID(msg.Portal.ID); err == nil && groupID != "" {
+		if group, _, ok := s.Client.GroupCache.Get(groupID); ok {
+			for _, member := range group.Members {
+				if member.ACI != s.Client.Store.ACI && s.Client.IsProfileStale(member.ACI, signalmeow.DefaultProfileRefreshAfter) {
+					s.queueProfileRefresh(member.ACI)
+				}
+			}
+		}
 	}
 
 	// always resync the portal if its stale
@@ -797,11 +842,15 @@ func (s *SignalClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2
 				DeleteMembers: []*uuid.UUID{&ownACI},
 				Revision:      portalMeta.Revision + 1,
 			}, groupID)
-			if err != nil {
+			if errors.Is(err, signalmeow.AuthorizationFailedError) || errors.Is(err, signalmeow.NotFoundError) {
+				zerolog.Ctx(ctx).Debug().Err(err).Msg("Ignoring authorization/not-found error when leaving group before deleting chat")
+			} else if err != nil {
 				return wrapSendError(fmt.Errorf("failed to leave group before deleting chat: %w", err))
+			} else {
+				portalMeta.Revision = revision
 			}
-			portalMeta.Revision = revision
 		}
+		s.Client.GroupCache.Delete(groupID)
 	}
 
 	if msg.Content.FromMessageRequest {
@@ -893,6 +942,9 @@ func (s *SignalClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2
 }
 
 func (s *SignalClient) HandleMatrixPollStart(ctx context.Context, msg *bridgev2.MatrixPollStart) (*bridgev2.MatrixMessageResponse, error) {
+	if err := s.checkAnnouncementsOnly(ctx, msg.Portal); err != nil {
+		return nil, err
+	}
 	optionNames := make([]string, len(msg.Content.PollStart.Answers))
 	optionIDs := make([]string, len(msg.Content.PollStart.Answers))
 	for i, option := range msg.Content.PollStart.Answers {

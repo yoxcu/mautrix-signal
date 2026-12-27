@@ -42,7 +42,29 @@ func init() {
 		"signal-rate-limited":      "Rate limited by Signal, reconnecting",
 		"signal-connect-failed":    "Failed to connect to Signal, retrying",
 		"signal-connection-failed": "Connection to Signal failed",
+		"signal-idle-primary-device": "Signal hasn't seen your phone in a long time. The bridge is still connected, " +
+			"but Signal will unlink it if you don't open Signal on your phone soon.",
 	})
+}
+
+var _ status.BridgeStateFiller = (*SignalClient)(nil)
+
+func (s *SignalClient) FillBridgeState(state status.BridgeState) status.BridgeState {
+	if state.StateEvent != status.StateConnected || s.Client == nil {
+		return state
+	}
+	if s.Client.PendingChallenge() != nil {
+		if state.Info == nil {
+			state.Info = make(map[string]any)
+		}
+		state.Info[status.InfoKeyChallenge] = true
+	}
+	if s.Client.AuthedWS.PrimaryDeviceIdle() {
+		state.StateEvent = status.StateTransientDisconnect
+		state.Error = "signal-idle-primary-device"
+		state.UserAction = status.UserActionOpenNative
+	}
+	return state
 }
 
 var (
@@ -53,6 +75,12 @@ var (
 				WithIsCertain(true).
 				WithSendNotice(true)
 	errDeleteOthersMessage = bridgev2.WrapErrorInStatus(errors.New("you can only delete your own messages")).
+				WithErrorAsMessage().
+				WithErrorReason(event.MessageStatusNoPermission).
+				WithStatus(event.MessageStatusFail).
+				WithIsCertain(true).
+				WithSendNotice(true)
+	errAnnouncementsOnly = bridgev2.WrapErrorInStatus(errors.New("only admins can send messages in this group")).
 				WithErrorAsMessage().
 				WithErrorReason(event.MessageStatusNoPermission).
 				WithStatus(event.MessageStatusFail).
@@ -86,7 +114,14 @@ func wrapSendError(err error) error {
 	if err == nil || errors.As(err, &bridgev2.MessageStatus{}) {
 		return err
 	}
+	var challengeErr *signalmeow.ChallengeRequiredError
 	switch {
+	case errors.As(err, &challengeErr) && challengeErr.HasCaptcha():
+		return bridgev2.WrapErrorInStatus(err).
+			WithMessage("Signal requires a captcha before sending, use the submit-challenge command and try again").
+			WithErrorReason(event.MessageStatusNetworkError).
+			WithIsCertain(true).
+			WithSendNotice(true)
 	case errors.Is(err, signalmeow.ErrUnregisteredUser):
 		return bridgev2.WrapErrorInStatus(err).
 			WithMessage("recipient isn't registered on Signal").
@@ -137,6 +172,9 @@ func wrapRespError(err error) error {
 }
 
 func wrapDirectMediaError(err error) error {
+	if errors.Is(err, signalmeow.ErrAttachmentNotFound) {
+		return mautrix.MNotFound.WithMessage("Attachment no longer available on Signal")
+	}
 	var statusErr web.HTTPStatusError
 	if !errors.As(err, &statusErr) {
 		return err
@@ -151,6 +189,14 @@ func wrapDirectMediaError(err error) error {
 	default:
 		return mautrix.MUnknown.WithMessage("Unexpected response from Signal").WithStatus(http.StatusBadGateway).WithCanRetry(true)
 	}
+}
+
+func isProfileAvatarGoneError(err error) bool {
+	var statusErr web.HTTPStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusNotFound
+	}
+	return errors.Is(err, signalmeow.ErrAvatarDecryptFailed)
 }
 
 func connectionErrorState(err error) status.BridgeState {

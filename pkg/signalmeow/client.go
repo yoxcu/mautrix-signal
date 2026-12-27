@@ -58,6 +58,7 @@ type Client struct {
 	UnauthedWS           *web.SignalWebsocket
 	GRPC                 *web.GRPCClient
 	lastConnectionStatus SignalConnectionStatus
+	pendingChallenge     atomic.Pointer[ChallengeRequiredError]
 
 	loopCancel context.CancelFunc
 	loopWg     sync.WaitGroup
@@ -70,10 +71,12 @@ type Client struct {
 	cdAuth          *basicExpiringCredentials
 	cdToken         []byte
 
-	storageSyncLock   sync.Mutex
-	storageSyncQueued atomic.Bool
-	storageVersion    uint64
-	storageRecords    []string
+	storageSyncLock     sync.Mutex
+	storageSyncQueued   atomic.Bool
+	storageKeyRequested atomic.Bool
+	storageResetPending atomic.Bool
+	storageVersion      uint64
+	storageRecords      []string
 
 	writeCallbackCounter chan time.Time
 }
@@ -92,7 +95,9 @@ func NewClient(device *store.Device, log zerolog.Logger, evtHandler func(events.
 		ProfileCache: &ProfileCache{
 			profiles:    make(map[string]*types.Profile),
 			errors:      make(map[string]*error),
+			errorKeys:   make(map[string]libsignalgo.ProfileKey),
 			lastFetched: make(map[string]time.Time),
+			generation:  make(map[string]uint64),
 		},
 		sendCache: exsync.NewRingBuffer[sendCacheKey, *signalpb.Content](InMemorySendCacheSize),
 	}

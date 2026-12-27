@@ -510,7 +510,7 @@ func (cli *Client) handleDecryptedResult(
 	// result.Err is set if there was an error during decryption and we
 	// should notifiy the user that the message could not be decrypted
 	if result.Err != nil {
-		if errors.Is(result.Err, EventAlreadyProcessed) {
+		if errors.Is(result.Err, ErrEventAlreadyProcessed) {
 			log.Debug().Err(result.Err).
 				Bool("urgent", envelope.GetUrgent()).
 				Stringer("content_hint", result.ContentHint).
@@ -576,6 +576,13 @@ func (cli *Client) handleDecryptedResult(
 		logEvt = logEvt.Hex("ciphertext_hash", result.CiphertextHash[:])
 	}
 	logEvt.Bool("unencrypted", result.Unencrypted).Msg("Decrypted message")
+
+	if theirServiceID == cli.Store.ACIServiceID() && deviceID == 1 &&
+		time.Since(time.UnixMilli(int64(envelope.GetServerTimestamp()))) < 24*time.Hour &&
+		cli.AuthedWS.ClearPrimaryDeviceIdle() {
+		log.Info().Msg("Received message from primary device, clearing idle primary device warning")
+		cli.handleEvent(&events.PrimaryDeviceSeen{})
+	}
 
 	// Handle unencrypted types early and refuse any other unencrypted message
 	if rawContent.GetDecryptionErrorMessage() != nil {
@@ -678,7 +685,7 @@ func (cli *Client) handleDecryptedResult(
 		})
 	case *signalpb.Content_TypingMessage:
 		var groupID types.GroupIdentifier
-		if content.TypingMessage.GetGroupId() != nil {
+		if len(content.TypingMessage.GetGroupId()) == libsignalgo.GroupIdentifierLength {
 			gidBytes := content.TypingMessage.GetGroupId()
 			groupID = types.GroupIdentifier(base64.StdEncoding.EncodeToString(gidBytes))
 		}
@@ -762,11 +769,18 @@ func (cli *Client) handleSyncMessage(ctx context.Context, msg *signalpb.SyncMess
 				log.Err(err).Msg("Failed to derive master key from account entropy pool")
 			} else if cli.Store.MasterKey == nil {
 				cli.Store.MasterKey = aepMasterKey
+				cli.storageKeyRequested.Store(false)
 				log.Debug().Msg("Derived master key from account entropy pool (no master key in sync message)")
 			} else if !bytes.Equal(aepMasterKey, cli.Store.MasterKey) {
-				log.Warn().Msg("Derived master key doesn't match one in sync message")
+				cli.Store.MasterKey = aepMasterKey
+				cli.storageKeyRequested.Store(false)
+				cli.storageResetPending.Store(true)
+				log.Info().Msg("Replaced stored master key with one derived from new account entropy pool")
 			} else {
 				log.Debug().Msg("Derived master key matches one in sync message")
+			}
+			if err == nil {
+				cli.Store.AccountEntropyPool = aep
 			}
 		} else {
 			log.Debug().Msg("No account entropy pool in sync message")
@@ -777,6 +791,12 @@ func (cli *Client) handleSyncMessage(ctx context.Context, msg *signalpb.SyncMess
 		} else {
 			log.Info().Msg("Received master key")
 			cli.QueueStorageSync(ctx)
+		}
+	case *signalpb.SyncMessage_PniChangeNumber_:
+		retry, err := cli.handlePNIChangeNumber(ctx, content.PniChangeNumber, envelope)
+		if err != nil {
+			log.Err(err).Msg("Failed to handle PNI change number sync message")
+			handlerSuccess = !retry
 		}
 	case *signalpb.SyncMessage_FetchLatest_:
 		switch content.FetchLatest.GetType() {
@@ -881,6 +901,33 @@ func (cli *Client) handleSyncMessage(ctx context.Context, msg *signalpb.SyncMess
 			Timestamp:               envelope.GetClientTimestamp(),
 			SyncMessage_DeleteForMe: content.DeleteForMe,
 		})
+	case *signalpb.SyncMessage_CallEvent_:
+		callEvent := content.CallEvent
+		callType := callEvent.GetType()
+		if callEvent.GetDirection() != signalpb.SyncMessage_CallEvent_OUTGOING ||
+			(callType != signalpb.SyncMessage_CallEvent_AUDIO_CALL && callType != signalpb.SyncMessage_CallEvent_VIDEO_CALL) ||
+			(callEvent.GetEvent() != signalpb.SyncMessage_CallEvent_ACCEPTED && callEvent.GetEvent() != signalpb.SyncMessage_CallEvent_NOT_ACCEPTED) {
+			break
+		}
+		peer, err := libsignalgo.ServiceIDFromBytes(callEvent.GetConversationId())
+		if err != nil {
+			log.Err(err).Msg("Failed to parse conversation ID in call event sync message")
+			break
+		} else if peer.IsEmpty() || (peer.Type != libsignalgo.ServiceIDTypeACI && peer.Type != libsignalgo.ServiceIDTypePNI) {
+			log.Warn().Hex("conversation_id", callEvent.GetConversationId()).Msg("Invalid conversation ID in call event sync message")
+			break
+		}
+		handlerSuccess = cli.handleEvent(&events.Call{
+			Info: events.MessageInfo{
+				Sender:          cli.Store.ACI,
+				ChatID:          peer.String(),
+				ServerTimestamp: envelope.GetServerTimestamp(),
+			},
+			Timestamp: callEvent.GetTimestamp(),
+			Outgoing:  true,
+			IsVideo:   callType == signalpb.SyncMessage_CallEvent_VIDEO_CALL,
+			CallID:    callEvent.GetCallId(), // calls
+		})
 	case *signalpb.SyncMessage_MessageRequestResponse_:
 		aciUUID, _ := ParseStringOrBinaryUUID(content.MessageRequestResponse.GetThreadAci(), content.MessageRequestResponse.GetThreadAciBinary())
 		if aciUUID != uuid.Nil && content.MessageRequestResponse.GetType() == signalpb.SyncMessage_MessageRequestResponse_ACCEPT {
@@ -930,6 +977,52 @@ func (cli *Client) handleSyncMessage(ctx context.Context, msg *signalpb.SyncMess
 		}
 	}
 	return
+}
+
+func (cli *Client) handlePNIChangeNumber(ctx context.Context, msg *signalpb.SyncMessage_PniChangeNumber, envelope *signalpb.Envelope) (retry bool, err error) {
+	pni, err := ParseStringOrBinaryUUID(envelope.GetUpdatedPni(), envelope.GetUpdatedPniBinary())
+	if err != nil {
+		return false, fmt.Errorf("failed to parse updated PNI: %w", err)
+	} else if pni == uuid.Nil {
+		return false, fmt.Errorf("updated PNI is empty")
+	} else if len(msg.GetIdentityKeyPair()) == 0 || len(msg.GetSignedPreKey()) == 0 || msg.RegistrationId == nil || msg.NewE164 == nil {
+		return false, fmt.Errorf("missing key material in PNI change number sync message")
+	} else if pni == cli.Store.PNI && int(msg.GetRegistrationId()) == cli.Store.PNIRegistrationID {
+		zerolog.Ctx(ctx).Debug().Msg("Ignoring PNI change number sync message for current PNI")
+		return false, nil
+	}
+	identityKeyPair, err := libsignalgo.DeserializeIdentityKeyPair(msg.GetIdentityKeyPair())
+	if err != nil {
+		return false, fmt.Errorf("failed to deserialize identity key pair: %w", err)
+	}
+	signedPreKey, err := libsignalgo.DeserializeSignedPreKeyRecord(msg.GetSignedPreKey())
+	if err != nil {
+		return false, fmt.Errorf("failed to deserialize signed prekey: %w", err)
+	}
+	var lastResortKyberPreKey *libsignalgo.KyberPreKeyRecord
+	if len(msg.GetLastResortKyberPreKey()) > 0 {
+		lastResortKyberPreKey, err = libsignalgo.DeserializeKyberPreKeyRecord(msg.GetLastResortKyberPreKey())
+		if err != nil {
+			return false, fmt.Errorf("failed to deserialize last resort kyber prekey: %w", err)
+		}
+	}
+	oldPNI := cli.Store.PNI
+	err = cli.Store.UpdatePNI(ctx, pni, identityKeyPair, int(msg.GetRegistrationId()), msg.GetNewE164(), signedPreKey, lastResortKyberPreKey)
+	if err != nil {
+		return true, fmt.Errorf("failed to save new PNI: %w", err)
+	}
+	cli.GroupCache.ClearCredentials()
+	zerolog.Ctx(ctx).Info().
+		Stringer("old_pni", oldPNI).
+		Stringer("new_pni", pni).
+		Msg("Updated PNI after phone number change")
+	go func() {
+		err := cli.CheckAndUploadNewPreKeys(ctx, cli.Store.PNIPreKeyStore)
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to upload prekeys for new PNI")
+		}
+	}()
+	return false, nil
 }
 
 func (cli *Client) saveSyncPNIIdentityKey(ctx context.Context, serviceID libsignalgo.ServiceID, identityKeyBytes []byte) (bool, error) {
@@ -1052,7 +1145,7 @@ func (cli *Client) incomingDataMessage(
 	// If there's a profile key, save it
 	if len(dataMessage.ProfileKey) == libsignalgo.ProfileKeyLength {
 		profileKey := libsignalgo.ProfileKey(dataMessage.ProfileKey)
-		err := cli.Store.RecipientStore.StoreProfileKey(ctx, messageSenderACI, profileKey)
+		err := cli.storeProfileKey(ctx, messageSenderACI, profileKey)
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("StoreProfileKey error")
 			return

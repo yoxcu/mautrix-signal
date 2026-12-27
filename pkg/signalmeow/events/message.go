@@ -39,8 +39,11 @@ func (*ACIFound) isSignalEvent()               {}
 func (*DeleteForMe) isSignalEvent()            {}
 func (*MessageRequestResponse) isSignalEvent() {}
 func (*QueueEmpty) isSignalEvent()             {}
+func (*PrimaryDeviceSeen) isSignalEvent()      {}
+func (*ChallengeChanged) isSignalEvent()       {}
 func (*LoggedOut) isSignalEvent()              {}
 func (*IdentityChange) isSignalEvent()         {}
+func (*ProfileKeyChanged) isSignalEvent()      {}
 func (*CallMessage) isSignalEvent()            {} // calls
 
 type MessageInfo struct {
@@ -82,7 +85,9 @@ type Call struct {
 	Info      MessageInfo
 	Timestamp uint64
 	IsRinging bool
-	// CallID is the offer's or hangup's call ID, so that a call layer can tell
+	Outgoing  bool
+	IsVideo   bool
+	// CallID is the call ID (0 for a group call), so that a call layer can tell
 	// whether the notice is about a call it handles.
 	CallID uint64 // calls
 }
@@ -132,8 +137,16 @@ type MessageRequestResponse struct {
 
 type QueueEmpty struct{}
 
+type PrimaryDeviceSeen struct{}
+
+type ChallengeChanged struct{}
+
 type LoggedOut struct{ Error error }
 
 type IdentityChange struct {
 	ServiceID libsignalgo.ServiceID
+}
+
+type ProfileKeyChanged struct {
+	ACI uuid.UUID
 }

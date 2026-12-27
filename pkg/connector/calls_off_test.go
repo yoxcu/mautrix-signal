@@ -210,6 +210,12 @@ func offScript(t *testing.T, v offVariant) string {
 		b.phone.call(t, &signalpb.CallMessage{Hangup: &signalpb.CallMessage_Hangup{Id: new(uint64(1002)),
 			Type: signalpb.CallMessage_Hangup_HANGUP_ACCEPTED.Enum(), DeviceId: new(uint32(1))}})
 	})
+	synced := func(direction signalpb.SyncMessage_CallEvent_Direction, typ signalpb.SyncMessage_CallEvent_Type) func() {
+		return func() { b.phone.callEvent(t, 1005, direction, typ) }
+	}
+	do("a call from our phone", synced(signalpb.SyncMessage_CallEvent_OUTGOING, signalpb.SyncMessage_CallEvent_AUDIO_CALL))
+	do("a video call from our phone", synced(signalpb.SyncMessage_CallEvent_OUTGOING, signalpb.SyncMessage_CallEvent_VIDEO_CALL))
+	do("our phone's record of a call to us", synced(signalpb.SyncMessage_CallEvent_INCOMING, signalpb.SyncMessage_CallEvent_AUDIO_CALL))
 	do("a busy contact", func() {
 		b.peer.call(t, &signalpb.CallMessage{Busy: &signalpb.CallMessage_Busy{Id: new(uint64(1003))}})
 	})
@@ -245,6 +251,14 @@ func offScript(t *testing.T, v offVariant) string {
 	do("our text after it", func() { b.owner(room, "m.room.message", obj{"msgtype": "m.text", "body": "seven"}) })
 	do("shutdown", func() { b.login.Client.Disconnect() })
 	return b.tr.all.String()
+}
+
+// callEvent is our phone's sync message about its answered call with the contact.
+func (p *signalPeer) callEvent(t testing.TB, id uint64, direction signalpb.SyncMessage_CallEvent_Direction, typ signalpb.SyncMessage_CallEvent_Type) {
+	t.Helper()
+	p.send(t, &signalpb.Content{Content: &signalpb.Content_SyncMessage{SyncMessage: &signalpb.SyncMessage{
+		Content: &signalpb.SyncMessage_CallEvent_{CallEvent: &signalpb.SyncMessage_CallEvent{ConversationId: aciPeer[:], CallId: &id,
+			Timestamp: p.now(), Type: &typ, Direction: &direction, Event: signalpb.SyncMessage_CallEvent_ACCEPTED.Enum()}}}}})
 }
 
 // testOffer is an offer that rtc-bridge's parser takes; upstream does not look at it.

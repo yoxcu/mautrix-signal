@@ -358,6 +358,31 @@ func TestIncomingBridged(t *testing.T) {
 	b.checkLog(t)
 }
 
+// A call event from our phone posts upstream's notice, but not for a call the hub bridges.
+func TestCallEventBridged(t *testing.T) {
+	b := newTestBridge(t, callsEnabled, (*testBridge).relays)
+	room := b.portalWith(t, b.peer)
+	b.callsOn(t)
+	running(t, b, 5)
+	started := func(id uint64) (n int) {
+		t.Helper()
+		b.phone.callEvent(t, id, signalpb.SyncMessage_CallEvent_OUTGOING, signalpb.SyncMessage_CallEvent_AUDIO_CALL)
+		b.tr.settle(t)
+		for _, e := range b.hs.events(room, "m.room.message") {
+			if message(e).Body == "Started a call" {
+				n++
+			}
+		}
+		return
+	}
+	if n := started(5); n != 0 {
+		t.Errorf("a bridged call: %d notices", n)
+	}
+	if n := started(6); n != 1 {
+		t.Errorf("our phone's own call: %d notices, want 1", n)
+	}
+}
+
 func (p *signalPeer) hasText(body string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

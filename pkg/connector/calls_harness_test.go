@@ -180,6 +180,16 @@ func newFakeHS(t testing.TB, tr *transcript) *fakeHS {
 	return hs
 }
 
+// sortedJSON is a request body with its object keys in order, as mautrix encodes maps in any
+// order and the IDs follow from the content; one that is not JSON stays as it is.
+func sortedJSON(body []byte) []byte {
+	var v any
+	if json.Unmarshal(body, &v) != nil {
+		return body
+	}
+	return rawJSON(v)
+}
+
 func hashID(parts ...any) string {
 	sum := sha256.Sum256([]byte(reTime.ReplaceAllString(fmt.Sprint(parts...), "TIME")))
 	return hex.EncodeToString(sum[:6])
@@ -239,6 +249,7 @@ func (hs *fakeHS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		hs.sfu(w, r)
 		return
 	}
+	body = sortedJSON(body)
 	user := id.UserID(r.URL.Query().Get("user_id"))
 	if user == "" {
 		user = testBot

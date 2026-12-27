@@ -115,7 +115,7 @@ func (cli *Client) decryptEnvelope(
 	}
 }
 
-var EventAlreadyProcessed = errors.New("event was already processed")
+var ErrEventAlreadyProcessed = errors.New("event was already processed")
 
 func (cli *Client) bufferedDecryptTxn(ctx context.Context, ciphertext []byte, serverTimestamp uint64, decrypt func(context.Context) ([]byte, error)) (plaintext []byte, ciphertextHash [32]byte, err error) {
 	ciphertextHash = sha256.Sum256(ciphertext)
@@ -133,7 +133,7 @@ func (cli *Client) bufferedDecryptTxn(ctx context.Context, ciphertext []byte, se
 				Hex("ciphertext_hash", ciphertextHash[:]).
 				Time("insertion_time", insertTime).
 				Msg("Returning event already processed error")
-			err = fmt.Errorf("%w at %s", EventAlreadyProcessed, insertTime.String())
+			err = fmt.Errorf("%w at %s", ErrEventAlreadyProcessed, insertTime.String())
 		} else {
 			zerolog.Ctx(ctx).Debug().
 				Hex("ciphertext_hash", ciphertextHash[:]).
@@ -158,6 +158,24 @@ func (cli *Client) bufferedDecryptTxn(ctx context.Context, ciphertext []byte, se
 		return
 	})
 	return
+}
+
+func (cli *Client) parseDecryptedContent(ctx context.Context, plaintext []byte, ciphertextHash [32]byte) (*signalpb.Content, error) {
+	var content signalpb.Content
+	plaintext, err := stripPadding(plaintext)
+	if err != nil {
+		err = fmt.Errorf("failed to strip padding: %w", err)
+	} else if err = proto.Unmarshal(plaintext, &content); err != nil {
+		err = fmt.Errorf("failed to unmarshal decrypted content: %w", err)
+	} else {
+		return &content, nil
+	}
+	if clearErr := cli.Store.EventBuffer.ClearBufferedEventPlaintext(ctx, ciphertextHash); clearErr != nil {
+		zerolog.Ctx(ctx).Err(clearErr).
+			Hex("ciphertext_hash", ciphertextHash[:]).
+			Msg("Failed to clear buffered event plaintext after parse failure")
+	}
+	return nil, err
 }
 
 func (cli *Client) prekeyDecrypt(
@@ -206,14 +224,9 @@ func (cli *Client) prekeyDecrypt(
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt prekey message: %w", err)
 	}
-	plaintext, err = stripPadding(plaintext)
+	content, err := cli.parseDecryptedContent(ctx, plaintext, ciphertextHash)
 	if err != nil {
-		return nil, fmt.Errorf("failed to strip padding: %w", err)
-	}
-	content := &signalpb.Content{}
-	err = proto.Unmarshal(plaintext, content)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal decrypted prekey message: %w", err)
+		return nil, err
 	}
 	return &DecryptionResult{
 		SenderAddress:  sender,
@@ -260,18 +273,13 @@ func (cli *Client) decryptCiphertextEnvelope(
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt ciphertext message: %w", err)
 	}
-	plaintext, err = stripPadding(plaintext)
+	content, err := cli.parseDecryptedContent(ctx, plaintext, ciphertextHash)
 	if err != nil {
-		return nil, fmt.Errorf("failed to strip padding: %w", err)
-	}
-	content := signalpb.Content{}
-	err = proto.Unmarshal(plaintext, &content)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal decrypted message: %w", err)
+		return nil, err
 	}
 	return &DecryptionResult{
 		SenderAddress:  senderAddress,
-		Content:        &content,
+		Content:        content,
 		CiphertextHash: &ciphertextHash,
 	}, nil
 }
@@ -293,18 +301,13 @@ func (cli *Client) decryptSenderKeyMessage(
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt sender key message: %w", err)
 	}
-	plaintext, err = stripPadding(plaintext)
+	content, err := cli.parseDecryptedContent(ctx, plaintext, ciphertextHash)
 	if err != nil {
-		return nil, fmt.Errorf("failed to strip padding: %w", err)
-	}
-	content := signalpb.Content{}
-	err = proto.Unmarshal(plaintext, &content)
-	if err != nil {
-		return nil, fmt.Errorf("failed to unmarshal decrypted sender key message: %w", err)
+		return nil, err
 	}
 	return &DecryptionResult{
 		SenderAddress:  senderAddress,
-		Content:        &content,
+		Content:        content,
 		CiphertextHash: &ciphertextHash,
 	}, nil
 }

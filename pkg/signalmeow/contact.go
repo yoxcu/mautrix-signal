@@ -56,10 +56,8 @@ func (cli *Client) StoreContactDetailsAsContact(ctx context.Context, contactDeta
 		if avatar != nil && *avatar != nil && len(*avatar) > 0 {
 			rawHash := sha256.Sum256(*avatar)
 			avatarHash := hex.EncodeToString(rawHash[:])
-			var contentType string
-			if avatarDetails := contactDetails.GetAvatar(); avatarDetails != nil && !strings.HasSuffix(avatarDetails.GetContentType(), "/*") {
-				contentType = *avatarDetails.ContentType
-			} else {
+			contentType := contactDetails.GetAvatar().GetContentType()
+			if contentType == "" || strings.HasSuffix(contentType, "/*") {
 				contentType = http.DetectContentType(*avatar)
 			}
 			recipient.ContactAvatar = types.ContactAvatar{
@@ -134,12 +132,16 @@ func unmarshalContactDetailsMessages(byteStream []byte) ([]*signalpb.ContactDeta
 		// Read the length prefix (varint) of the next Protobuf message
 		msgLen, err := binary.ReadUvarint(buf)
 		if err != nil {
-			return nil, nil, fmt.Errorf("Failed to read message length: %v", err)
+			return nil, nil, fmt.Errorf("failed to read message length: %w", err)
 		}
 
 		// If no more bytes are left to read, break the loop
 		if buf.Len() == 0 {
 			break
+		}
+
+		if msgLen > uint64(buf.Len()) {
+			return nil, nil, fmt.Errorf("message length %d exceeds remaining %d bytes", msgLen, buf.Len())
 		}
 
 		// Read the Protobuf message using the length obtained
@@ -148,7 +150,7 @@ func unmarshalContactDetailsMessages(byteStream []byte) ([]*signalpb.ContactDeta
 		// Unmarshal the Protobuf message into a ContactDetails object
 		contactDetails := &signalpb.ContactDetails{}
 		if err := proto.Unmarshal(msgBytes, contactDetails); err != nil {
-			return nil, nil, fmt.Errorf("Failed to unmarshal ContactDetails: %v", err)
+			return nil, nil, fmt.Errorf("failed to unmarshal ContactDetails: %w", err)
 		}
 
 		// Append the ContactDetails object to the result slice
@@ -156,6 +158,9 @@ func unmarshalContactDetailsMessages(byteStream []byte) ([]*signalpb.ContactDeta
 
 		// If the ContactDetails object has an avatar, read it into a byte slice
 		if contactDetails.Avatar != nil && contactDetails.Avatar.Length != nil && *contactDetails.Avatar.Length > 0 {
+			if uint64(*contactDetails.Avatar.Length) > uint64(buf.Len()) {
+				return nil, nil, fmt.Errorf("avatar length %d exceeds remaining %d bytes", *contactDetails.Avatar.Length, buf.Len())
+			}
 			avatarBytes := buf.Next(int(*contactDetails.Avatar.Length))
 			// TODO why is this making a copy?
 			avatarBytesCopy := make([]byte, len(avatarBytes))

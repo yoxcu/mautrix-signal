@@ -34,6 +34,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
+	"maunium.net/go/mautrix/bridgev2/status"
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
@@ -47,6 +48,9 @@ import (
 func (s *SignalClient) handleSignalEvent(rawEvt events.SignalEvent) bool {
 	switch evt := rawEvt.(type) {
 	case *events.ChatEvent:
+		if evt.Info.Sender != s.Client.Store.ACI && s.Client.IsProfileStale(evt.Info.Sender, signalmeow.DefaultProfileRefreshAfter) {
+			s.queueProfileRefresh(evt.Info.Sender)
+		}
 		wrapped := &Bv2ChatEvent{ChatEvent: evt, s: s}
 		if msg, ok := evt.Event.(*signalpb.DataMessage); ok && msg.GetIsViewOnce() {
 			s.recentMessageRooms.Push(wrapped.GetID(), wrapped.GetPortalKey())
@@ -74,10 +78,23 @@ func (s *SignalClient) handleSignalEvent(rawEvt events.SignalEvent) bool {
 		s.handleSignalACIFound(evt)
 	case *events.QueueEmpty:
 		s.queueEmptyWaiter.Set()
+	case *events.PrimaryDeviceSeen:
+		if s.UserLogin.BridgeState.GetPrevUnsent().Error == "signal-idle-primary-device" {
+			s.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
+		}
+	case *events.ChallengeChanged:
+		prevState := s.UserLogin.BridgeState.GetPrevUnsent()
+		if prevState.StateEvent == status.StateConnected || prevState.Error == "signal-idle-primary-device" {
+			s.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
+		}
 	case *events.LoggedOut:
 		s.sendLoggedOutState(evt.Error)
 	case *events.IdentityChange:
 		s.handleSignalIdentityChange(evt)
+	case *events.ProfileKeyChanged:
+		if evt.ACI != s.Client.Store.ACI {
+			s.queueProfileRefresh(evt.ACI)
+		}
 	default:
 		s.UserLogin.Log.Warn().Type("event_type", evt).Msg("Unrecognized signalmeow event type")
 	}
@@ -109,7 +126,19 @@ func convertCallEvent(ctx context.Context, portal *bridgev2.Portal, intent bridg
 	content := &event.MessageEventContent{
 		MsgType: event.MsgNotice,
 	}
-	if data.IsRinging {
+	if data.Outgoing {
+		content.MsgType = event.MsgText
+		content.Body = "Started a call"
+		callType := event.BeeperActionMessageCallTypeVoice
+		if data.IsVideo {
+			content.Body = "Started a video call"
+			callType = event.BeeperActionMessageCallTypeVideo
+		}
+		content.BeeperActionMessage = &event.BeeperActionMessage{
+			Type:     event.BeeperActionMessageCall,
+			CallType: callType,
+		}
+	} else if data.IsRinging {
 		content.Body = "Incoming call"
 		if userID, _, _ := signalid.ParsePortalID(portal.ID); !userID.IsEmpty() {
 			content.MsgType = event.MsgText
@@ -234,7 +263,13 @@ func (evt *Bv2ChatEvent) GetType() bridgev2.RemoteEventType {
 				return bridgev2.RemoteEventReactionRemove
 			}
 			return bridgev2.RemoteEventReaction
-		case innerEvt.Delete != nil, innerEvt.AdminDelete != nil:
+		case innerEvt.AdminDelete != nil:
+			if evt.Info.ChatID == evt.Info.Sender.String() {
+				// Don't allow admin deletes in DMs
+				return bridgev2.RemoteEventUnknown
+			}
+			fallthrough
+		case innerEvt.Delete != nil:
 			return bridgev2.RemoteEventMessageRemove
 		case innerEvt.GetGroupV2().GetGroupChange() != nil:
 			return bridgev2.RemoteEventChatInfoChange
@@ -282,7 +317,7 @@ func (evt *Bv2ChatEvent) PreHandle(ctx context.Context, portal *bridgev2.Portal)
 			toRevision--
 		}
 		evt.s.catchUpGroup(ctx, portal, portalRev, toRevision, dataMsg.GetTimestamp())
-	} else if portalMeta.InfoVersion < currentPortalInfoVersion && portal.MXID != "" {
+	} else if portalMeta.InfoVersion < currentPortalInfoVersion && portal.MXID != "" && evt.GetType() != bridgev2.RemoteEventChatInfoChange {
 		evt.s.catchUpGroup(ctx, portal, 0, portalRev, dataMsg.GetTimestamp())
 	}
 }
@@ -301,6 +336,10 @@ func (evt *Bv2ChatEvent) GetPortalKey() networkid.PortalKey {
 
 func (evt *Bv2ChatEvent) ShouldCreatePortal() bool {
 	return evt.GetType() == bridgev2.RemoteEventMessage || evt.GetType() == bridgev2.RemoteEventChatInfoChange
+}
+
+func (evt *Bv2ChatEvent) OnlyExistingPortals() bool {
+	return !evt.ShouldCreatePortal()
 }
 
 func (evt *Bv2ChatEvent) AddLogContext(c zerolog.Context) zerolog.Context {
@@ -539,8 +578,14 @@ func (b *Bv2Receipt) GetReadUpTo() time.Time {
 
 var _ bridgev2.RemoteReadReceipt = (*Bv2Receipt)(nil)
 
+const maxReceiptTargets = 500
+
 func convertReceipts[T any](ctx context.Context, input []T, getMessageFunc func(ctx context.Context, msgID T) (*database.Message, error)) map[networkid.PortalKey]*Bv2Receipt {
 	log := zerolog.Ctx(ctx)
+	if len(input) > maxReceiptTargets {
+		log.Warn().Int("target_count", len(input)).Msg("Too many receipt targets, dropping extras")
+		input = input[len(input)-maxReceiptTargets:]
+	}
 	receipts := make(map[networkid.PortalKey]*Bv2Receipt)
 	for _, msgID := range input {
 		msg, err := getMessageFunc(ctx, msgID)
@@ -584,7 +629,8 @@ func (s *SignalClient) handleSignalReceipt(evt *events.Receipt) bool {
 		Stringer("receipt_type", evt.Content.GetType()).
 		Logger()
 	ctx := log.WithContext(s.Main.Bridge.BackgroundCtx)
-	receipts := convertReceipts(ctx, evt.Content.Timestamp, func(ctx context.Context, msgTS uint64) (*database.Message, error) {
+	timestamps := slices.Compact(slices.Sorted(slices.Values(evt.Content.Timestamp)))
+	receipts := convertReceipts(ctx, timestamps, func(ctx context.Context, msgTS uint64) (*database.Message, error) {
 		return s.Main.Bridge.DB.Message.GetFirstPartByID(ctx, s.UserLogin.ID, signalid.MakeMessageID(s.Client.Store.ACI, msgTS))
 	})
 	return s.dispatchReceipts(evt.Sender, evt.Content.GetType(), receipts)
@@ -624,7 +670,7 @@ func (s *SignalClient) handleSignalViewOnceOpen(evt *events.ViewOnceOpen) bool {
 			}
 			for _, msg := range messages {
 				meta := msg.Metadata.(*signalid.MessageMetadata)
-				if !meta.ViewOnce || !meta.ContainsAttachments {
+				if !meta.ViewOnce || !meta.ContainsAttachments() {
 					continue
 				}
 				if addErr := s.Main.Bridge.DisappearLoop.Add(ctx, &database.DisappearingMessage{
@@ -754,31 +800,31 @@ func (s *SignalClient) handleSignalDeleteForMe(evt *events.DeleteForMe) bool {
 			continue
 		}
 
+		deletedAt := evt.Timestamp
+		for _, msg := range conv.GetMostRecentMessages() {
+			deletedAt = max(deletedAt, msg.GetSentTimestamp())
+		}
+		for _, msg := range conv.GetMostRecentNonExpiringMessages() {
+			deletedAt = max(deletedAt, msg.GetSentTimestamp())
+		}
 		res := s.UserLogin.QueueRemoteEvent(&simplevent.ChatDelete{
 			EventMeta: simplevent.EventMeta{
 				Type:        bridgev2.RemoteEventChatDelete,
 				PortalKey:   portalKey,
 				Timestamp:   time.UnixMilli(int64(evt.Timestamp)),
 				StreamOrder: int64(evt.Timestamp),
-			},
-			OnlyForMe: true,
-		})
-		if !res.Success {
-			return false
-		}
-	}
-	for _, conv := range evt.GetLocalOnlyConversationDeletes() {
-		portalKey, ok := s.conversationIDToPortalKey(ctx, conv.GetConversation())
-		if !ok {
-			continue
-		}
-
-		res := s.UserLogin.QueueRemoteEvent(&simplevent.ChatDelete{
-			EventMeta: simplevent.EventMeta{
-				Type:        bridgev2.RemoteEventChatDelete,
-				PortalKey:   portalKey,
-				Timestamp:   time.UnixMilli(int64(evt.Timestamp)),
-				StreamOrder: int64(evt.Timestamp),
+				PreHandleWithResultFunc: func(ctx context.Context, portal *bridgev2.Portal) *bridgev2.EventHandlingResult {
+					lastMessage, err := s.Main.Bridge.DB.Message.GetLastNInPortal(ctx, portal.PortalKey, 1)
+					if err != nil {
+						zerolog.Ctx(ctx).Err(err).Msg("Failed to get last message to check if chat delete is outdated")
+					} else if len(lastMessage) == 1 && lastMessage[0].Timestamp.UnixMilli() > int64(deletedAt) {
+						zerolog.Ctx(ctx).Debug().
+							Time("last_message_ts", lastMessage[0].Timestamp).
+							Msg("Ignoring chat delete that is older than the last message")
+						return ptr.Ptr(bridgev2.EventHandlingResultIgnored)
+					}
+					return nil
+				},
 			},
 			OnlyForMe: true,
 		})
@@ -876,6 +922,10 @@ func (s *SignalClient) handleSignalACIFound(evt *events.ACIFound) {
 
 func (s *SignalClient) handleSignalContactList(evt *events.ContactList) {
 	log := s.UserLogin.Log.With().Str("action", "handle contact list").Logger()
+	if !evt.IsFromDB && s.Main.Bridge.Background {
+		log.Debug().Int("contact_count", len(evt.Contacts)).Msg("Ignoring contact list in background mode")
+		return
+	}
 	ctx := log.WithContext(s.Main.Bridge.BackgroundCtx)
 	for _, contact := range evt.Contacts {
 		if contact.ACI == uuid.Nil {
@@ -884,7 +934,7 @@ func (s *SignalClient) handleSignalContactList(evt *events.ContactList) {
 		if !evt.IsFromDB {
 			fullContact, err := s.Client.ContactByACI(ctx, contact.ACI)
 			if err != nil {
-				log.Err(err).Msg("Failed to get full contact info from store")
+				log.Err(err).Stringer("contact_aci", contact.ACI).Msg("Failed to get full contact info from store")
 				continue
 			}
 			fullContact.ContactAvatar = contact.ContactAvatar
@@ -892,21 +942,30 @@ func (s *SignalClient) handleSignalContactList(evt *events.ContactList) {
 		}
 		ghost, err := s.Main.Bridge.GetGhostByID(ctx, signalid.MakeUserID(contact.ACI))
 		if err != nil {
-			log.Err(err).Msg("Failed to get ghost to update contact info")
+			log.Err(err).Stringer("contact_aci", contact.ACI).Msg("Failed to get ghost to update contact info")
 			continue
 		}
-		userInfo, err := s.contactToUserInfo(ctx, contact, ghost.Metadata.(*signalid.GhostMetadata).Username, false)
+		meta := ghost.Metadata.(*signalid.GhostMetadata)
+		userInfo, err := s.contactToUserInfo(ctx, contact, meta.Username, false)
 		if err != nil {
-			log.Err(err).Msg("Failed to convert contact info")
+			log.Err(err).Stringer("contact_aci", contact.ACI).Msg("Failed to convert contact info")
 			continue
 		}
-		ghost.UpdateInfo(ctx, userInfo)
-		if contact.ACI == s.Client.Store.ACI {
-			s.updateRemoteProfile(ctx, true)
+		if meta.ProfileFetchedAt.After(contact.Profile.FetchedAt) && !s.Main.Config.UseOutdatedProfiles {
+			log.Debug().
+				Stringer("contact_aci", contact.ACI).
+				Time("ghost_profile_fetched_at", meta.ProfileFetchedAt.Time).
+				Time("contact_profile_fetched_at", contact.Profile.FetchedAt).
+				Msg("Skipping contact entry as the ghost profile is newer")
+		} else {
+			ghost.UpdateInfo(ctx, userInfo)
+			if contact.ACI == s.Client.Store.ACI {
+				s.updateRemoteProfile(ctx, true)
+			}
 		}
 		portal, err := s.Main.Bridge.GetExistingPortalByKey(ctx, s.makeDMPortalKey(libsignalgo.NewACIServiceID(contact.ACI)))
 		if err != nil {
-			log.Err(err).Msg("Failed to get existing portal to update contact info")
+			log.Err(err).Stringer("contact_aci", contact.ACI).Msg("Failed to get existing portal to update contact info")
 			continue
 		}
 		if portal != nil && (portal.UserBlocked != contact.Blocked || (portal.MessageRequest && ptr.Val(contact.Whitelisted))) {

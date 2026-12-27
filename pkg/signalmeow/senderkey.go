@@ -229,6 +229,9 @@ func (cli *Client) sendToGroupWithSenderKey(
 		Any("fallback_recipients", fallbackRecipients).
 		Msg("Sending multi-recipient message with sender key")
 	resp, err := cli.UnauthedWS.SendRequest(ctx, http.MethodPut, path, ssCiphertext, header)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send multi-recipient message: %w", err)
+	}
 	switch resp.GetStatus() {
 	case 200:
 		var respData MultiRecipient200Response
@@ -277,7 +280,9 @@ func (cli *Client) sendToGroupWithSenderKey(
 		doUnlock()
 		// Retry recursively after fixing device lists
 		return cli.sendToGroupWithSenderKey(ctx, groupID, allRecipients, sec, content, messageTimestamp, retries+1)
-	case 413, 428, 429:
+	case 428:
+		return nil, cli.handle428(ctx, resp, nil)
+	case 413, 429:
 		return nil, fmt.Errorf("%w (multi-recipient send returned %d)", ErrRateLimited, resp.GetStatus())
 	case 500, 503:
 		log.Warn().Uint32("status_code", resp.GetStatus()).

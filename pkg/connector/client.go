@@ -19,10 +19,13 @@ package connector
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/exsync"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -43,13 +46,21 @@ type SignalClient struct {
 	recentMessageRooms *exsync.RingBuffer[networkid.MessageID, networkid.PortalKey]
 	queueEmptyWaiter   *exsync.Event
 	cancelChatSync     atomic.Pointer[context.CancelFunc]
-	calls              *callSession // rtc-bridge
+
+	profileRefreshLock    sync.Mutex
+	profileRefreshQueue   exmaps.Set[uuid.UUID]
+	profileRefreshRunning bool
+
+	avatarRefreshLock sync.Mutex
+
+	calls *callSession // rtc-bridge
 }
 
 var (
-	_ bridgev2.NetworkAPI                  = (*SignalClient)(nil)
-	_ bridgev2.BackgroundSyncingNetworkAPI = (*SignalClient)(nil)
-	_ bridgev2.StickerImportingNetworkAPI  = (*SignalClient)(nil)
+	_ bridgev2.NetworkAPI                   = (*SignalClient)(nil)
+	_ bridgev2.BackgroundSyncingNetworkAPI  = (*SignalClient)(nil)
+	_ bridgev2.StickerImportingNetworkAPI   = (*SignalClient)(nil)
+	_ bridgev2.ChallengeProvidingNetworkAPI = (*SignalClient)(nil)
 )
 
 var pushCfg = &bridgev2.PushConfig{

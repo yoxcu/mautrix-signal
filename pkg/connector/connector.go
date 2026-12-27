@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"go.mau.fi/util/dbutil"
 	"go.mau.fi/util/exhttp"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/exsync"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
@@ -67,12 +68,13 @@ func (s *SignalConnector) GetName() bridgev2.BridgeName {
 }
 
 func (s *SignalConnector) Init(bridge *bridgev2.Bridge) {
+	initCapsOnce.Do(initCaps)
 	s.Store = store.NewStore(bridge.DB.Database, dbutil.ZeroLogger(bridge.Log.With().Str("db_section", "signalmeow").Logger()))
 	s.Bridge = bridge
 	s.MsgConv = msgconv.NewMessageConverter(bridge)
 	s.MsgConv.LocationFormat = s.Config.LocationFormat
 	s.MsgConv.ExtEvPolls = s.Config.ExtEvPolls
-	bridge.Commands.(*commands.Processor).AddHandlers(CmdDiscardSenderKey)
+	bridge.Commands.(*commands.Processor).AddHandlers(CmdDiscardSenderKey, CmdSubmitChallenge)
 	s.initCalls() // rtc-bridge
 }
 
@@ -127,6 +129,8 @@ func (s *SignalConnector) LoadUserLogin(ctx context.Context, login *bridgev2.Use
 
 		recentMessageRooms: exsync.NewRingBuffer[networkid.MessageID, networkid.PortalKey](32),
 		queueEmptyWaiter:   exsync.NewEvent(),
+
+		profileRefreshQueue: make(exmaps.Set[uuid.UUID]),
 	}
 	if device != nil {
 		sc.Client = signalmeow.NewClient(

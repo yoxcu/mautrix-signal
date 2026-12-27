@@ -28,8 +28,6 @@ import (
 	"hash"
 	"io"
 	"os"
-
-	"google.golang.org/protobuf/proto"
 )
 
 func verifyMACStream(hmacKey [32]byte, input io.Reader, totalSize int64) (bool, error) {
@@ -132,6 +130,8 @@ func aesDecryptStream(aesKey, macKey [32]byte, input io.Reader, totalSize int64)
 	}
 }
 
+const maxChunkSize = 16 * 1024 * 1024
+
 func splitChunksStream(input io.Reader, callback func([]byte) error) error {
 	byteReader, ok := input.(io.ByteReader)
 	if !ok {
@@ -149,6 +149,8 @@ func splitChunksStream(input io.Reader, callback func([]byte) error) error {
 		}
 		if msgLen == 0 {
 			continue
+		} else if msgLen > maxChunkSize {
+			return fmt.Errorf("chunk length %d exceeds maximum %d", msgLen, maxChunkSize)
 		}
 		if msgLen > uint64(len(cachedBuf)) {
 			cachedBuf = make([]byte, max(msgLen, 8192))
@@ -163,16 +165,4 @@ func splitChunksStream(input io.Reader, callback func([]byte) error) error {
 			return err
 		}
 	}
-}
-
-func splitProtoChunksStream[ChunkType proto.Message](input io.Reader, callback func(ChunkType) error) error {
-	protoReflect := (*new(ChunkType)).ProtoReflect()
-	return splitChunksStream(input, func(buf []byte) error {
-		msg := protoReflect.New().Interface().(ChunkType)
-		err := proto.Unmarshal(buf, msg)
-		if err != nil {
-			return fmt.Errorf("failed to unmarshal chunk: %w", err)
-		}
-		return callback(msg)
-	})
 }
