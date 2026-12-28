@@ -17,7 +17,7 @@ require (
 	github.com/rs/zerolog v1.35.1
 	github.com/stretchr/testify v1.12.1
 	github.com/tidwall/gjson v1.21.3
-	github.com/yoxcu/rtc-bridge v0.1.1-0.20261228004225-26ef20514dbd
+	github.com/yoxcu/rtc-bridge v0.1.1-0.20261228075544-7fe2c6b8e6de
 	go.mau.fi/util v0.12.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/exp v0.0.0-20261214193729-c46b427933ef
