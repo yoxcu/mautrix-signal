@@ -17,7 +17,7 @@ require (
 	github.com/rs/zerolog v1.35.1
 	github.com/stretchr/testify v1.12.1
 	github.com/tidwall/gjson v1.21.3
-	github.com/yoxcu/rtc-bridge v0.1.1-0.20261227082002-642d9af04437
+	github.com/yoxcu/rtc-bridge v0.1.1-0.20261228004225-26ef20514dbd
 	go.mau.fi/util v0.12.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/exp v0.0.0-20261214193729-c46b427933ef
@@ -115,4 +115,4 @@ require (
 	maunium.net/go/mauflag v1.0.0 // indirect
 )
 
-replace github.com/purpshell/meowcaller => github.com/yoxcu/meowcaller v0.0.0-20261227080244-af56b55dbd82
+replace github.com/purpshell/meowcaller => github.com/yoxcu/meowcaller v0.0.0-20261228002822-a2728917799a
